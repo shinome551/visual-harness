@@ -209,3 +209,41 @@ def test_settings_ui(server, page, app_env, artifacts):
     app_env["rt"].predict_image(iid)
     prompt = vlm.requests[-1]["messages"][-1]["content"][1]["text"]
     assert "fence (wooden paddock fence)" in prompt and "tack (saddle" in prompt
+
+
+def test_drag_and_drop_upload(server, page, app_env, artifacts, tmp_path):
+    """画像一覧に画像 2 枚とテキストを 1 つドロップ → アップロードされ、推論まで進む。"""
+    import base64
+
+    from .conftest import make_scene
+
+    store, pid = app_env["store"], app_env["pid"]
+    a = base64.b64encode(make_scene(tmp_path / "d1.jpg", seed=11).path.read_bytes()).decode()
+    b = base64.b64encode(make_scene(tmp_path / "d2.jpg", seed=12).path.read_bytes()).decode()
+    page.goto(f"{server}/#/p/{pid}")
+    page.wait_for_function("document.querySelectorAll('#image-grid .thumb').length === 2")
+
+    page.evaluate(
+        """([a, b]) => {
+            const file = (b64, name, type) => new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type });
+            const dt = new DataTransfer();
+            dt.items.add(file(a, "drop1.jpg", "image/jpeg"));
+            dt.items.add(file(b, "drop2.jpg", "image/jpeg"));
+            dt.items.add(new File(["memo"], "memo.txt", { type: "text/plain" }));
+            const target = document.querySelector("#view-images");
+            for (const type of ["dragenter", "dragover"]) target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+            window.__overlay = !document.querySelector("#drop-overlay").hidden;
+            target.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        }""",
+        [a, b],
+    )
+    assert page.evaluate("window.__overlay") is True
+    assert page.is_hidden("#drop-overlay")
+    page.wait_for_function("document.querySelector('#upload-status').textContent.startsWith('追加 2 枚')")
+    assert "画像以外 1 件を無視" in page.inner_text("#upload-status")
+    page.wait_for_function("document.querySelectorAll('#image-grid .thumb').length === 4")
+    page.wait_for_function("document.querySelectorAll('#image-grid .badge.predicted').length === 2", timeout=60000)
+    page.screenshot(path=artifacts / "uploaded.png")
+    uploaded = [r for r in store.list_images(pid) if "/uploads/" in r["path"]]
+    assert sorted(r["path"].rsplit("_", 1)[1] for r in uploaded) == ["drop1.jpg", "drop2.jpg"]
+    assert all(r["status"] == "predicted" for r in uploaded)

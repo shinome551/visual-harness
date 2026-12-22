@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import yaml
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -21,6 +21,7 @@ from .memory import NoNewFeedback
 from . import requery as l2
 from .service import Runtime, image_key
 from .store import STATUSES, Store
+from .uploads import UploadError, save_upload
 from .vlm.client import VLMClient
 from .vlm.profiles import load_profiles
 
@@ -95,11 +96,14 @@ class GuidelinePatch(BaseModel):
 GUIDELINE_STATUSES = ("proposed", "active", "rejected")
 
 
-def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | None = None) -> FastAPI:
+def create_app(
+    store: Store, runtime: Runtime | None = None, cache_dir: Path | None = None, uploads_dir: Path | None = None
+) -> FastAPI:
     rt = runtime or Runtime(store)
     ed = Editor(rt)
     cache = cache_dir or Path(store.path).parent / "cache"
     cache.mkdir(parents=True, exist_ok=True)
+    uploads = uploads_dir or Path(store.path).parent / "uploads"
     app = FastAPI(title="visual-harness")
     app.state.runtime = rt
 
@@ -207,6 +211,24 @@ def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | N
             return store.import_dir(pid, body.directory, body.recursive)
         except FileNotFoundError:
             raise HTTPException(400, f"directory not found: {body.directory}")
+
+    @app.post("/api/projects/{pid}/images:upload")
+    def upload_images(pid: int, files: list[UploadFile] = File(...), predict: bool = True):
+        """画像をアップロードして登録する。predict=true なら新規分の推論ジョブを始める。"""
+        project_or_404(pid)
+        added, skipped, errors = [], [], []
+        for f in files:
+            name = f.filename or "image"
+            try:
+                r = save_upload(store, uploads, pid, name, f.file)
+            except UploadError as e:
+                errors.append({"name": name, "error": str(e)})
+                continue
+            (added if r["created"] else skipped).append(r)
+        job = None
+        if predict and added:
+            job = store.get_job(rt.submit_predict(pid, [r["image_id"] for r in added]))
+        return {"added": added, "skipped": skipped, "errors": errors, "job": job}
 
     @app.get("/api/projects/{pid}/images")
     def list_images(pid: int, status: list[str] | None = Query(None), limit: int = 200, offset: int = 0):

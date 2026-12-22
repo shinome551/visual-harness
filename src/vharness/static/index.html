@@ -26,6 +26,7 @@
 </main>
 
 <main id="view-images" class="view" hidden>
+  <p class="muted">画像をこの画面にドラッグ＆ドロップするとアップロードし、推論を始めます。</p>
   <section class="toolbar">
     <label>状態 <select id="status-filter">
       <option value="">すべて</option>
@@ -34,6 +35,7 @@
     </select></label>
     <span id="counts"></span>
     <span class="spacer"></span>
+    <label class="button">画像を選択<input id="file-input" type="file" accept="image/*" multiple hidden></label>
     <form id="import-form" class="row">
       <input name="directory" placeholder="画像ディレクトリの絶対パス" size="40" required>
       <button>インポート</button>
@@ -44,6 +46,8 @@
     <a id="btn-settings" class="button">設定</a>
   </section>
   <div id="job"></div>
+  <div id="upload-status" class="muted"></div>
+  <div id="drop-overlay" hidden>ここに画像（またはフォルダ）をドロップしてアップロード</div>
   <details id="memory" class="card wide">
     <summary>フィードバック記憶（L3） <span id="mem-version" class="badge"></span></summary>
     <p class="muted">有効なガイドラインは検出プロンプトに入ります。承認済み画像のうち修正の多いものが例示として送られます。</p>

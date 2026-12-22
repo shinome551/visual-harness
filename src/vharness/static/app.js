@@ -184,6 +184,96 @@ $("#import-form").addEventListener("submit", async (e) => {
   } catch (err) { toast(err.message); }
 });
 
+// ---- アップロード（ドラッグ＆ドロップ・ファイル選択）----
+const UPLOAD_CHUNK = 8;
+const IMAGE_RE = /\.(jpe?g|png|webp|bmp|tiff?)$/i;
+
+// フォルダのドロップにも対応する（webkitGetAsEntry で再帰的に辿る）
+async function filesFromDrop(dt) {
+  const entries = [...dt.items].map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.length) return [...dt.files];
+  const out = [];
+  async function walk(entry) {
+    if (entry.isFile) {
+      out.push(await new Promise((res, rej) => entry.file(res, rej)));
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      let batch;
+      do {
+        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        for (const e of batch) await walk(e);
+      } while (batch.length);
+    }
+  }
+  for (const e of entries) await walk(e);
+  return out;
+}
+
+function postFiles(pid, files, onProgress) {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f, f.name));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/projects/${pid}/images:upload?predict=false`);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
+      else reject(new Error(`${xhr.status} ${xhr.responseText.slice(0, 200)}`));
+    };
+    xhr.onerror = () => reject(new Error("upload failed"));
+    xhr.send(fd);
+  });
+}
+
+async function uploadFiles(all) {
+  if (!S.project) return;
+  const pid = S.project.id;
+  const files = all.filter((f) => IMAGE_RE.test(f.name) || f.type.startsWith("image/"));
+  const ignored = all.length - files.length;
+  if (!files.length) return toast("画像ファイルがありません");
+  const total = files.reduce((a, f) => a + f.size, 0);
+  const st = $("#upload-status");
+  let sent = 0;
+  const added = [], skipped = [], errors = [];
+  try {
+    for (let i = 0; i < files.length; i += UPLOAD_CHUNK) {
+      const chunk = files.slice(i, i + UPLOAD_CHUNK);
+      const r = await postFiles(pid, chunk, (loaded) => {
+        st.textContent = `アップロード中 ${Math.min(i + chunk.length, files.length)}/${files.length} 枚（${Math.round(((sent + loaded) / total) * 100)}%）`;
+      });
+      sent += chunk.reduce((a, f) => a + f.size, 0);
+      added.push(...r.added); skipped.push(...r.skipped); errors.push(...r.errors);
+    }
+    // 推論はまとめて 1 ジョブにする
+    if (added.length) await api("POST", `/api/projects/${pid}/predict`, { image_ids: added.map((a) => a.image_id) });
+    st.textContent = `追加 ${added.length} 枚 / 登録済み ${skipped.length} 枚 / エラー ${errors.length} 件` +
+      (ignored ? ` / 画像以外 ${ignored} 件を無視` : "") +
+      (errors.length ? `: ${errors.map((e) => `${e.name} (${e.error})`).join(", ")}` : "");
+    await refreshImages();
+    pollJobs();
+  } catch (e) {
+    st.textContent = `アップロードに失敗しました: ${e.message}`;
+  }
+}
+
+let dragDepth = 0;
+const imagesView = $("#view-images");
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+imagesView.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $("#drop-overlay").hidden = false; });
+imagesView.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+imagesView.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("#drop-overlay").hidden = true; } });
+imagesView.addEventListener("drop", async (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $("#drop-overlay").hidden = true;
+  uploadFiles(await filesFromDrop(e.dataTransfer));
+});
+// 画面の他の場所に落としてもブラウザが画像を開かないようにする
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+$("#file-input").addEventListener("change", (e) => { uploadFiles([...e.target.files]); e.target.value = ""; });
+
 $("#btn-batch").addEventListener("click", async () => {
   try {
     await api("POST", `/api/projects/${S.project.id}/predict`, {});

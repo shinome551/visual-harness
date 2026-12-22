@@ -82,7 +82,9 @@ uv run vh batch horses                           # 未推論の画像をまと�
 uv run vh serve                                  # http://127.0.0.1:8765 を開く
 ```
 
-インポート・一括推論・プロジェクト設定は UI からも行える。データベースは既定で `data/vh.db` に置かれる（`--db` または環境変数 `VH_DB` で変更）。
+インポート・一括推論・プロジェクト設定は UI からも行える。
+
+画像一覧の画面に画像（またはフォルダ）をドラッグ＆ドロップするか、「画像を選択」ボタンで選ぶと、アップロードして推論まで自動で進む。アップロードした画像は元ファイルが無いため、例外としてデータディレクトリの `uploads/<プロジェクトID>/` にコピーを保存する。同じ内容の画像は、ファイル名が違っても 1 枚として扱う。データベースは既定で `data/vh.db` に置かれる（`--db` または環境変数 `VH_DB` で変更）。
 
 ### COCO を出力する
 
@@ -159,6 +161,7 @@ UI はすべて次の HTTP API を使う（`/api` 以下）。リクエストと
 | `GET/POST /api/projects` | プロジェクトの一覧・作成 |
 | `GET /api/projects/{id}`、`PUT /api/projects/{id}/config` | 設定の取得・保存（`config` は JSON、`config_yaml` は YAML） |
 | `POST /api/projects/{id}/images:import` | ディレクトリの画像を登録 |
+| `POST /api/projects/{id}/images:upload` | 画像のアップロード（multipart の `files`。`?predict=false` で推論しない） |
 | `GET /api/projects/{id}/images` | 画像一覧（`?status=` で絞り込み、未承認が先） |
 | `POST /api/projects/{id}/predict`、`GET /api/jobs/{jid}` | バッチ推論ジョブの開始・進捗 |
 | `GET /api/images/{id}`、`/file`、`/instances` | 画像の情報・表示用 JPEG・インスタンス（`?max=` で表示解像度のマスク） |

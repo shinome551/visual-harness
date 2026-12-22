@@ -162,6 +162,20 @@ class Store:
                 skipped += 1 - cur.rowcount
         return {"added": added, "skipped": skipped, "errors": errors}
 
+    def add_image(self, pid: int, path: str | Path) -> tuple[int, bool]:
+        """1 枚登録する。既に登録済みなら (既存 id, False)。壊れた画像は例外。"""
+        path = Path(path).resolve()
+        w, h = oriented_size(path)
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO images(project_id, path, width, height, status, updated_at) VALUES(?,?,?,?,?,?)",
+                (pid, str(path), w, h, "pending", time.time()),
+            )
+            if cur.rowcount:
+                return cur.lastrowid, True
+            row = c.execute("SELECT id FROM images WHERE project_id=? AND path=?", (pid, str(path))).fetchone()
+            return row[0], False
+
     def get_image(self, iid: int) -> dict | None:
         r = self._conn().execute("SELECT * FROM images WHERE id=?", (iid,)).fetchone()
         return dict(r) if r else None
