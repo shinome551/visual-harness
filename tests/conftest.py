@@ -23,8 +23,10 @@ class Scene:
     boxes: dict[str, list[float]]  # name -> xyxy
 
 
-def make_scene(path: Path, seed: int = 0) -> Scene:
-    """緑の地面に 2 頭の「馬」（楕円）と、馬 A の前に立つ「人」（矩形）。馬 B は右端で切れている。"""
+def make_scene(path: Path, seed: int = 0, tack: bool = False) -> Scene:
+    """緑の地面に 2 頭の「馬」（楕円）と、馬 A の前に立つ「人」（矩形）。馬 B は右端で切れている。
+
+    tack=True なら馬 B の背に「鞍」（黄色い矩形 T）を載せる。"""
     W, H = 960, 640
     rng = np.random.default_rng(seed)
     bg = np.zeros((H, W, 3), np.uint8)
@@ -37,6 +39,8 @@ def make_scene(path: Path, seed: int = 0) -> Scene:
         "B": ("ellipse", [640, 120, 1060, 420], (40, 30, 30)),  # 画像外まで続く
         "P": ("rect", [300, 260, 380, 600], (230, 230, 240)),  # 人（A の前）
     }
+    if tack:
+        shapes["T"] = ("rect", [760, 150, 880, 250], (220, 200, 40))
     gt = {}
     for name, (kind, box, col) in shapes.items():
         m = Image.new("1", (W, H), 0)
@@ -46,6 +50,8 @@ def make_scene(path: Path, seed: int = 0) -> Scene:
         gt[name] = np.array(m, bool)
     gt["A"] &= ~gt["P"]
     gt["B"] &= ~gt["P"]
+    if tack:
+        gt["B"] &= ~gt["T"]
     img.save(path, quality=95)
     boxes = {}
     for k, m in gt.items():

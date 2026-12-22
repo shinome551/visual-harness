@@ -384,3 +384,11 @@ class Store:
                 FROM images i WHERE i.project_id=? AND i.status='approved'
                 ORDER BY corrections DESC, i.updated_at DESC"""
         return [dict(r) for r in self._conn().execute(q, (*kinds, pid))]
+
+    def label_counts(self, pid: int, exclude: list[str] = ()) -> dict[str, int]:
+        rows = self._conn().execute(
+            """SELECT n.label, COUNT(*) c FROM instances n JOIN images i ON i.id=n.image_id
+               WHERE i.project_id=? GROUP BY n.label""",
+            (pid,),
+        )
+        return {r["label"]: r["c"] for r in rows if r["label"] not in exclude}

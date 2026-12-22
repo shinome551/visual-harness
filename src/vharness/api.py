@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import io
 import threading
+import time
 from pathlib import Path
 
+import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -19,6 +21,8 @@ from .memory import NoNewFeedback
 from . import requery as l2
 from .service import Runtime, image_key
 from .store import STATUSES, Store
+from .vlm.client import VLMClient
+from .vlm.profiles import load_profiles
 
 STATIC = Path(__file__).parent / "static"
 
@@ -29,7 +33,12 @@ class ProjectIn(BaseModel):
 
 
 class ConfigIn(BaseModel):
-    config_yaml: str
+    config_yaml: str | None = None
+    config: dict | None = None
+
+
+class VLMTestIn(BaseModel):
+    config: dict | None = None  # 保存前の設定で試す
 
 
 class ImportIn(BaseModel):
@@ -129,7 +138,7 @@ def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | N
     def create_project(body: ProjectIn):
         try:
             cfg = ProjectConfig.from_yaml_text(body.config_yaml) if body.config_yaml else ProjectConfig()
-        except (ValidationError, ValueError) as e:
+        except (ValidationError, ValueError, yaml.YAMLError) as e:
             raise HTTPException(400, f"invalid config: {e}")
         if store.find_project(body.name):
             raise HTTPException(409, "project exists")
@@ -139,17 +148,57 @@ def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | N
     def get_project(pid: int):
         p = project_or_404(pid)
         cfg = ProjectConfig.from_yaml_text(p["config_yaml"])
-        return {**p, "counts": store.status_counts(pid), "classes": cfg.class_names, "attributes": cfg.attributes}
+        return {
+            **p,
+            "counts": store.status_counts(pid),
+            "classes": cfg.class_names,
+            "attributes": cfg.attributes,
+            "config": cfg.model_dump(),
+        }
+
+    def parse_config(body) -> ProjectConfig:
+        try:
+            if body.config is not None:
+                cfg = ProjectConfig.model_validate(body.config)
+            elif body.config_yaml is not None:
+                cfg = ProjectConfig.from_yaml_text(body.config_yaml)
+            else:
+                raise ValueError("config or config_yaml required")
+            if not cfg.classes:
+                raise ValueError("at least one class is required")
+            profiles = load_profiles(cfg.profiles_file)
+        except (ValidationError, ValueError, OSError, yaml.YAMLError) as e:
+            raise HTTPException(400, f"invalid config: {e}")
+        if cfg.vlm.profile not in profiles:
+            raise HTTPException(400, f"unknown profile: {cfg.vlm.profile}")
+        return cfg
 
     @app.put("/api/projects/{pid}/config")
     def put_config(pid: int, body: ConfigIn):
         project_or_404(pid)
-        try:
-            cfg = ProjectConfig.from_yaml_text(body.config_yaml)
-        except (ValidationError, ValueError) as e:
-            raise HTTPException(400, f"invalid config: {e}")
+        cfg = parse_config(body)
         store.update_project_config(pid, cfg)
-        return get_project(pid)
+        # クラスから外したラベルの個体は COCO に出力されない
+        orphans = store.label_counts(pid, exclude=cfg.class_names)
+        return {**get_project(pid), "orphan_labels": orphans}
+
+    @app.get("/api/profiles")
+    def profiles(pid: int | None = None):
+        cfg = store.project_config(pid) if pid else ProjectConfig()
+        return [p.model_dump() for p in load_profiles(cfg.profiles_file).values()]
+
+    @app.post("/api/projects/{pid}/vlm:test")
+    def vlm_test(pid: int, body: VLMTestIn):
+        """VLM への接続確認（テキストのみの短い問い合わせ）。"""
+        project_or_404(pid)
+        cfg = parse_config(body) if body.config is not None else store.project_config(pid)
+        client = VLMClient(cfg.vlm, load_profiles(cfg.profiles_file)[cfg.vlm.profile], transport=rt.vlm_transport)
+        t0 = time.perf_counter()
+        try:
+            reply = client.chat([{"role": "user", "content": "Reply with the single word OK."}])
+            return {"ok": True, "latency_ms": int((time.perf_counter() - t0) * 1000), "reply": reply[:200]}
+        except Exception as e:  # 接続エラー・HTTP エラーをそのまま見せる
+            return {"ok": False, "latency_ms": int((time.perf_counter() - t0) * 1000), "error": f"{type(e).__name__}: {e}"[:500]}
 
     @app.post("/api/projects/{pid}/images:import")
     def import_images(pid: int, body: ImportIn):

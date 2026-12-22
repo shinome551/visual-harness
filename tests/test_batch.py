@@ -104,3 +104,34 @@ def test_force_repredict_keeps_reviewed_images(tmp_path, sam):
     store.set_status(ids[0], "approved")
     assert rt.select_for_predict(pid, None, force=False) == []
     assert rt.select_for_predict(pid, None, force=True) == [ids[1]]
+
+
+def test_exclusion_classes_and_geometric_occlusion(tmp_path, sam, artifacts):
+    """馬具を含めない設定: 鞍を検出して馬から差し引く（遮蔽ではない）。人の後ろの馬は VLM が見逃しても occluded になる。"""
+    from vharness.pipeline import Pipeline
+    from vharness.vlm.client import VLMClient
+    from vharness.vlm.profiles import BUILTIN
+
+    s = make_scene(tmp_path / "a.jpg", tack=True)
+    W, H = s.size
+    items = [
+        {"label": lab, "box_2d": [round(b[1] / H * 1000), round(b[0] / W * 1000), round(b[3] / H * 1000), round(b[2] / W * 1000)], "occluded": False}
+        for lab, b in (("horse", s.boxes["A"]), ("horse", s.boxes["B"]), ("person", s.boxes["P"]), ("tack", s.boxes["T"]))
+    ]
+    vlm = FakeVLM([json.dumps(items)])
+    cfg = ProjectConfig.from_yaml_text("policy: {include_tack: false, exclude: [{name: fence, description: wooden fence}]}")
+    pipe = Pipeline(cfg, vlm=VLMClient(cfg.vlm, BUILTIN["gemma4"], transport=vlm.transport), sam=sam)
+    img = load_image(s.path)
+    res = pipe.predict(img, key="t")
+    render(img, res.instances, res.aux_instances).save(artifacts / "pred.png")
+
+    prompt = vlm.requests[0]["messages"][-1]["content"][1]["text"]
+    assert "tack (saddle" in prompt and "fence (wooden fence)" in prompt
+    assert "['horse', 'person', 'tack', 'fence']" in prompt
+    assert "and its tack" not in prompt
+
+    a, b = sorted(res.instances, key=lambda i: i.bbox[0])
+    assert iou(a.mask, s.gt["A"]) > 0.9 and iou(b.mask, s.gt["B"]) > 0.9
+    assert (b.mask & s.gt["T"]).sum() < 0.02 * s.gt["T"].sum()  # 鞍は差し引かれた
+    assert a.attrs["occluded"] is True  # 手前の人に接している
+    assert b.attrs["occluded"] is False  # 鞍は遮蔽物ではない

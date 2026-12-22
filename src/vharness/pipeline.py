@@ -96,5 +96,5 @@ class Pipeline:
         insts = self.segment_detections(key, img, det.detections) if det.detections else []
         aux = [i for i in insts if i.aux]
         aux_copies = [Instance(i.label, list(i.bbox), i.mask.copy(), i.score, aux=True) for i in aux]
-        final = finalize(insts, img.size, self.cfg.postprocess)
+        final = finalize(insts, img.size, self.cfg.postprocess, self.cfg.occluding_aux)
         return PredictResult(final, det, aux_copies)

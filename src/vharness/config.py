@@ -9,15 +9,26 @@ from pydantic import BaseModel, Field
 
 
 class ClassDef(BaseModel):
-    name: str
+    name: str = Field(min_length=1)
     description: str = ""
 
 
+class ExcludeDef(ClassDef):
+    """マスクから差し引く補助クラス。occludes=True なら、差し引いた量を occluded の推定に使う。"""
+
+    occludes: bool = True
+
+
+PERSON = ExcludeDef(name="person", description="any person")
+TACK = ExcludeDef(name="tack", description="saddle, saddle cloth, bridle, reins, blanket", occludes=False)
+
+
 class Policy(BaseModel):
-    include_tack: bool = True
-    include_rider: bool = False
+    include_tack: bool = True  # false なら馬具を検出して差し引く
+    include_rider: bool = False  # false なら人を検出して差し引く
     min_visible_ratio: float = 0.0
     extra_instructions: str = ""
+    exclude: list[ExcludeDef] = Field(default_factory=list)  # 任意の除外クラス（例: fence）
 
 
 class VLMSettings(BaseModel):
@@ -48,6 +59,10 @@ class PostprocessSettings(BaseModel):
     min_component_px: int = 64
     max_hole_px: int = 400  # これ以下の面積の穴を埋める
     truncation_margin_px: int = 2
+    occluded_loss_ratio: float = 0.03  # 他個体・除外クラスにこの割合以上削られたら occluded とする
+    contact_ratio: float = 0.03  # 輪郭のこの割合以上が手前の物体に接していたら occluded とする（0 で無効）
+    contact_band_ratio: float = 0.004  # 接触判定の帯幅（画像対角線に対する比）
+    front_margin_ratio: float = 0.005  # 下端がこの割合（画像高さ比）以上下にある物体を手前とみなす
 
 
 class MemorySettings(BaseModel):
@@ -71,12 +86,29 @@ class ProjectConfig(BaseModel):
         return [c.name for c in self.classes]
 
     @property
+    def aux_defs(self) -> list[ExcludeDef]:
+        """差し引き用に検出する補助クラス（対象クラスと同名のものは除く）。"""
+        defs = []
+        if not self.policy.include_rider:
+            defs.append(PERSON)
+        if not self.policy.include_tack:
+            defs.append(TACK)
+        defs += self.policy.exclude
+        seen = set(self.class_names)
+        out = []
+        for d in defs:
+            if d.name not in seen:
+                seen.add(d.name)
+                out.append(d)
+        return out
+
+    @property
     def aux_classes(self) -> list[str]:
-        """差し引き用に検出する補助クラス。"""
-        aux = []
-        if not self.policy.include_rider and "person" not in self.class_names:
-            aux.append("person")
-        return aux
+        return [d.name for d in self.aux_defs]
+
+    @property
+    def occluding_aux(self) -> set[str]:
+        return {d.name for d in self.aux_defs if d.occludes}
 
     @classmethod
     def from_yaml_text(cls, text: str) -> "ProjectConfig":

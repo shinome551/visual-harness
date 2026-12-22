@@ -49,8 +49,15 @@ class Runtime:
 
     # --- shared resources ---
     def sam(self, cfg: ProjectConfig) -> Sam2Segmenter:
+        """SAM2 は 1 つだけ GPU に載せる。設定でモデルが変わったら載せ替える。"""
         with self._sam_lock:
-            if self._sam is None:
+            if self._sam is None or self._sam.model_name != cfg.sam.model:
+                old, self._sam = self._sam, None
+                if old is not None:
+                    del old
+                    import torch
+
+                    torch.cuda.empty_cache()
                 self._sam = Sam2Segmenter(cfg.sam)
             return self._sam
 
@@ -63,6 +70,8 @@ class Runtime:
             vlm = VLMClient(cfg.vlm, profile, transport=self.vlm_transport)
             c = _Cached(yaml_text, Pipeline(cfg, vlm=vlm, sam=self.sam(cfg)))
             self._pipes[pid] = c
+        else:
+            c.pipe._sam = self.sam(c.pipe.cfg)  # 他プロジェクトの設定で載せ替わっていることがある
         return c.pipe
 
     def image(self, image_id: int) -> Image.Image:

@@ -52,3 +52,13 @@ summary { cursor: pointer; font-weight: 600; }
 #l2 { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 #feedback { width: 100%; background: #2b2f36; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: inherit; resize: vertical; }
 #proposal-list li { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+#settings h2 { font-size: 15px; margin: 18px 0 6px; } #settings h3 { font-size: 13px; margin: 12px 0 4px; }
+#settings label { display: inline-flex; gap: 6px; align-items: center; margin: 4px 14px 4px 0; }
+#settings label.block, #settings label.check { display: flex; }
+#settings textarea, #config-yaml { width: 100%; background: #2b2f36; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: 13px/1.4 ui-monospace, monospace; }
+#settings label.block textarea { margin-top: 4px; }
+#settings label.block:has(textarea) { flex-direction: column; align-items: stretch; }
+table.rows { border-collapse: collapse; margin-bottom: 6px; }
+table.rows th { text-align: left; font-weight: normal; color: var(--muted); font-size: 12px; padding: 2px 6px; }
+table.rows td { padding: 2px 4px; }
+.sticky { position: sticky; bottom: 0; background: var(--card); padding: 8px 0; }

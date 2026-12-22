@@ -104,3 +104,20 @@ def test_display_masks_and_image_file(app_env):
     from PIL import Image
 
     assert Image.open(BytesIO(r.content)).size == (480, 320)
+
+
+def test_config_validation_and_orphan_labels(app_env):
+    c, pid = app_env["client"], app_env["pid"]
+    iid = next(iter(app_env["scenes"]))
+    wait_job(c, c.post(f"/api/projects/{pid}/predict", json={"image_ids": [iid]}).json()["id"])
+    cfg = c.get(f"/api/projects/{pid}").json()["config"]
+
+    assert c.put(f"/api/projects/{pid}/config", json={"config": {**cfg, "classes": []}}).status_code == 400
+    bad_profile = {**cfg, "vlm": {**cfg["vlm"], "profile": "nope"}}
+    assert c.put(f"/api/projects/{pid}/config", json={"config": bad_profile}).status_code == 400
+    assert c.put(f"/api/projects/{pid}/config", json={"config_yaml": "classes: [oops"}).status_code == 400
+    assert c.get(f"/api/projects/{pid}").json()["config"] == cfg  # 失敗した保存は何も変えない
+
+    # horse を dog に置き換えると、既存の horse 個体は COCO に出なくなることを知らせる
+    r = c.put(f"/api/projects/{pid}/config", json={"config": {**cfg, "classes": [{"name": "dog", "description": ""}]}}).json()
+    assert r["orphan_labels"] == {"horse": 1} and r["classes"] == ["dog"]

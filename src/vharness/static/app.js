@@ -47,6 +47,7 @@ async function route() {
   let m;
   try {
     if ((m = h.match(/^\/p\/(\d+)$/))) await openProject(+m[1]);
+    else if ((m = h.match(/^\/p\/(\d+)\/settings$/))) await openSettings(+m[1]);
     else if ((m = h.match(/^\/i\/(\d+)$/))) await openImage(+m[1]);
     else await openProjects();
   } catch (e) {
@@ -97,6 +98,7 @@ async function openProject(pid) {
   crumbs();
   $("#status-filter").value = S.statusFilter;
   $("#btn-export").href = `/api/projects/${pid}/export/coco`;
+  $("#btn-settings").href = `#/p/${pid}/settings`;
   await refreshImages();
   await refreshMemory();
   pollJobs();
@@ -206,6 +208,120 @@ async function pollJobs() {
     pollJobs.t = setTimeout(async () => { await refreshImages(); pollJobs(); }, 2000);
   }
 }
+
+// ---------------- settings ----------------
+const ROW_FIELDS = { classes: ["name", "description"], exclude: ["name", "description", "occludes"] };
+
+function getPath(o, path) { return path.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
+function setPath(o, path, v) {
+  const ks = path.split(".");
+  const last = ks.pop();
+  ks.reduce((a, k) => a[k], o)[last] = v;
+}
+
+function addRow(table, row = {}) {
+  const tr = document.createElement("tr");
+  for (const f of ROW_FIELDS[table]) {
+    const td = document.createElement("td");
+    const input = document.createElement("input");
+    input.dataset.field = f;
+    if (f === "occludes") { input.type = "checkbox"; input.checked = row[f] !== false; }
+    else { input.value = row[f] || ""; input.size = f === "name" ? 14 : 48; if (f === "name") input.required = true; }
+    td.append(input);
+    tr.append(td);
+  }
+  const td = document.createElement("td");
+  td.innerHTML = `<button type="button">削除</button>`;
+  td.querySelector("button").onclick = () => tr.remove();
+  tr.append(td);
+  $(`#${table} tbody`).append(tr);
+}
+
+function readRows(table) {
+  return [...document.querySelectorAll(`#${table} tbody tr`)].map((tr) => {
+    const o = {};
+    tr.querySelectorAll("[data-field]").forEach((i) => (o[i.dataset.field] = i.type === "checkbox" ? i.checked : i.value.trim()));
+    return o;
+  });
+}
+
+async function openSettings(pid) {
+  S.project = null;
+  const [p, profiles] = await Promise.all([loadProject(pid), api("GET", `/api/profiles?pid=${pid}`)]);
+  show("view-settings");
+  crumbs();
+  $("#crumbs").append(" / 設定");
+  S.profiles = profiles;
+  $("#profile-select").innerHTML = profiles.map((x) => `<option>${x.name}</option>`).join("");
+  fillSettings(p);
+}
+
+function fillSettings(p) {
+  const cfg = p.config;
+  S.config = cfg;
+  document.querySelectorAll("#settings [data-path]").forEach((el) => {
+    const v = getPath(cfg, el.dataset.path);
+    if (el.type === "checkbox") el.checked = !!v;
+    else el.value = v == null ? "" : v;
+  });
+  document.querySelectorAll("#settings [data-attr]").forEach((el) => (el.checked = cfg.attributes.includes(el.dataset.attr)));
+  for (const t of ["classes", "exclude"]) {
+    $(`#${t} tbody`).innerHTML = "";
+    (t === "classes" ? cfg.classes : cfg.policy.exclude).forEach((r) => addRow(t, r));
+  }
+  $("#config-yaml").value = p.config_yaml;
+  describeProfile();
+  $("#settings-msg").textContent = "";
+}
+
+function describeProfile() {
+  const x = (S.profiles || []).find((q) => q.name === $("#profile-select").value);
+  $("#profile-desc").textContent = x ? `座標 ${x.coord_format} / ${x.bbox_order} / キー ${x.bbox_key} / 複数画像 ${x.supports_multi_image ? "可" : "不可"}` : "";
+}
+$("#profile-select").addEventListener("change", describeProfile);
+
+function readSettings() {
+  const cfg = JSON.parse(JSON.stringify(S.config));
+  document.querySelectorAll("#settings [data-path]").forEach((el) => {
+    let v = el.type === "checkbox" ? el.checked : el.value;
+    const t = el.dataset.type;
+    if (t === "number") v = parseFloat(v);
+    else if (t === "int") v = parseInt(v, 10);
+    else if (t === "nullable") v = v.trim() || null;
+    setPath(cfg, el.dataset.path, v);
+  });
+  cfg.attributes = [...document.querySelectorAll("#settings [data-attr]")].filter((e) => e.checked).map((e) => e.dataset.attr);
+  cfg.classes = readRows("classes").filter((r) => r.name);
+  cfg.policy.exclude = readRows("exclude").filter((r) => r.name);
+  return cfg;
+}
+
+async function saveConfig(body) {
+  try {
+    const p = await api("PUT", `/api/projects/${S.project.id}/config`, body);
+    S.project = p;
+    fillSettings(p);
+    const orphans = Object.entries(p.orphan_labels || {});
+    $("#settings-msg").textContent = "保存しました" +
+      (orphans.length ? `。クラスに無いラベルの個体があります（COCO に出力されません）: ${orphans.map(([k, v]) => `${k} ${v}`).join(", ")}` : "");
+    toast("設定を保存しました", true);
+  } catch (e) { toast(e.message); $("#settings-msg").textContent = e.message; }
+}
+
+$("#settings").addEventListener("submit", (e) => { e.preventDefault(); saveConfig({ config: readSettings() }); });
+$("#btn-yaml-save").addEventListener("click", () => saveConfig({ config_yaml: $("#config-yaml").value }));
+$("#btn-settings-reset").addEventListener("click", () => fillSettings(S.project));
+document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => addRow(b.dataset.add)));
+
+$("#btn-vlm-test").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  $("#vlm-test").textContent = "問い合わせ中…";
+  try {
+    const r = await api("POST", `/api/projects/${S.project.id}/vlm:test`, { config: readSettings() });
+    $("#vlm-test").textContent = r.ok ? `接続 OK（${r.latency_ms} ms）: ${r.reply}` : `失敗: ${r.error}`;
+  } catch (err) { $("#vlm-test").textContent = err.message; }
+  finally { e.target.disabled = false; }
+});
 
 // ---------------- editor ----------------
 const cv = $("#canvas");

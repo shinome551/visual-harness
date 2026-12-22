@@ -166,3 +166,46 @@ def test_requery_and_guidelines_ui(server, page, app_env, artifacts):
     ]
     ctx, _ = app_env["rt"].memory_context(pid)
     assert ctx.guidelines == ["Detect horses cut off at the right edge."]
+
+
+def test_settings_ui(server, page, app_env, artifacts):
+    """設定画面: 除外クラス・ポリシー・記憶を変えて保存し、次の検出プロンプトに反映される。"""
+    store, pid, vlm = app_env["store"], app_env["pid"], app_env["vlm"]
+    page.goto(f"{server}/#/p/{pid}")
+    page.get_by_role("link", name="設定").click()
+    page.wait_for_function("document.querySelector('#classes tbody input')?.value === 'horse'")
+    assert page.input_value("[data-path='vlm.model']") == "gemma4:e4b"
+    assert page.input_value("#profile-select") == "gemma4"
+    assert "yxyx" in page.inner_text("#profile-desc")
+
+    page.get_by_role("button", name="接続テスト").click()
+    page.wait_for_function("document.querySelector('#vlm-test').textContent.startsWith('接続 OK')")
+
+    page.uncheck("[data-path='policy.include_tack']")
+    page.get_by_role("button", name="除外クラスを追加").click()
+    row = page.locator("#exclude tbody tr").last
+    row.locator("[data-field='name']").fill("fence")
+    row.locator("[data-field='description']").fill("wooden paddock fence")
+    page.fill("[data-path='memory.max_examples']", "0")
+    page.select_option("[data-path='sam.model']", "facebook/sam2.1-hiera-small")
+    page.get_by_role("button", name="保存", exact=True).click()
+    page.wait_for_function("document.querySelector('#settings-msg').textContent.startsWith('保存しました')")
+    page.screenshot(path=artifacts / "settings.png", full_page=True)
+
+    cfg = store.project_config(pid)
+    assert cfg.policy.include_tack is False and cfg.memory.max_examples == 0
+    assert [(e.name, e.description, e.occludes) for e in cfg.policy.exclude] == [("fence", "wooden paddock fence", True)]
+    assert cfg.vlm.api_key is None  # 空欄は null のまま
+
+    # YAML 編集: 壊れた YAML はエラーを表示し、保存しない
+    page.click("details summary >> text=YAML で編集")
+    page.fill("#config-yaml", "classes: [oops")
+    page.get_by_role("button", name="YAML を保存").click()
+    page.wait_for_function("document.querySelector('#settings-msg').textContent.includes('invalid config')")
+    assert store.project_config(pid).policy.include_tack is False
+
+    # 次の検出プロンプトに除外クラスが入る
+    iid = next(iter(app_env["scenes"]))
+    app_env["rt"].predict_image(iid)
+    prompt = vlm.requests[-1]["messages"][-1]["content"][1]["text"]
+    assert "fence (wooden paddock fence)" in prompt and "tack (saddle" in prompt

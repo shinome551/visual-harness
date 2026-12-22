@@ -43,6 +43,7 @@ class Sam2Segmenter:
         if dev == "auto":
             dev = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(dev)
+        self.model_name = settings.model
         self.model = Sam2Model.from_pretrained(settings.model).to(self.device).eval()
         self.processor = Sam2Processor.from_pretrained(settings.model)
         self.cache: OrderedDict[str, _Embedding] = OrderedDict()

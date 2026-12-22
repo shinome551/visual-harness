@@ -29,10 +29,9 @@ class PromptContext:
     examples: list[FewShotExample] = field(default_factory=list)
 
 
-def _targets(cfg: ProjectConfig, aux: list[str]) -> str:
-    parts = [f"{c.name} ({c.description})" if c.description else c.name for c in cfg.classes]
-    parts += [f"{a} (any person)" for a in aux]
-    return ", ".join(parts)
+def _targets(cfg: ProjectConfig, include_aux: bool) -> str:
+    defs = list(cfg.classes) + (cfg.aux_defs if include_aux else [])
+    return ", ".join(f"{c.name} ({c.description})" if c.description else c.name for c in defs)
 
 
 def detection_prompt(
@@ -43,12 +42,16 @@ def detection_prompt(
     aux = cfg.aux_classes if include_aux else []
     labels = cfg.class_names + aux
     lines = [
-        f"Detect every individual of: {_targets(cfg, aux)}. Include small, background, partially hidden and cut-off individuals.",
+        f"Detect every individual of: {_targets(cfg, include_aux)}. Include small, background, partially hidden and cut-off individuals.",
     ]
     whole = "the whole animal including head, legs and tail"
     lines.append(f"Each box must enclose {whole}{' and its tack' if p.include_tack else ''}.")
-    if not p.include_rider and aux:
+    # 文面の小さな差で Gemma 4 E4B の検出数が大きく変わる（実測 5 頭→3 頭）ので、既定（person のみ）の文面は固定する
+    if "person" in aux:
         lines.append("People are separate objects, never part of an animal.")
+    others = [a for a in aux if a != "person"]
+    if others:
+        lines.append(f"{', '.join(others)}: report separately, never as part of an animal.")
     if p.min_visible_ratio > 0:
         lines.append(f"Skip individuals with less than {int(p.min_visible_ratio * 100)}% visible.")
     if p.extra_instructions.strip():

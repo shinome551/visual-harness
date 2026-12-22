@@ -41,6 +41,7 @@
     <button id="btn-batch">未推論を一括推論</button>
     <button id="btn-review">レビュー開始</button>
     <a id="btn-export" class="button" download="coco.json">COCO 出力</a>
+    <a id="btn-settings" class="button">設定</a>
   </section>
   <div id="job"></div>
   <details id="memory" class="card wide">
@@ -57,6 +58,66 @@
     </div>
   </details>
   <div id="image-grid"></div>
+</main>
+
+<main id="view-settings" class="view" hidden>
+  <form id="settings" class="card wide">
+    <h2>クラス</h2>
+    <table class="rows" id="classes"><thead><tr><th>名前</th><th>説明（VLM に渡す）</th><th></th></tr></thead><tbody></tbody></table>
+    <button type="button" data-add="classes">クラスを追加</button>
+
+    <h2>アノテーションポリシー</h2>
+    <label class="check"><input type="checkbox" data-path="policy.include_tack"> 馬具（鞍・手綱・ゼッケン）をマスクに含める（外すと馬具を検出して差し引く）</label>
+    <label class="check"><input type="checkbox" data-path="policy.include_rider"> 騎乗者・引き手をマスクに含める（外すと人を検出して差し引く）</label>
+    <label>可視率の下限 <input type="number" min="0" max="1" step="0.05" data-path="policy.min_visible_ratio" data-type="number"></label>
+    <label class="block">VLM への追加指示<textarea rows="2" data-path="policy.extra_instructions"></textarea></label>
+    <h3>除外クラス（検出してマスクから差し引く）</h3>
+    <table class="rows" id="exclude"><thead><tr><th>名前</th><th>説明</th><th>遮蔽物</th><th></th></tr></thead><tbody></tbody></table>
+    <button type="button" data-add="exclude">除外クラスを追加</button>
+    <p class="muted">「遮蔽物」にチェックすると、その物体に隠された個体を occluded と推定します（例: 柵は遮蔽物、馬具は遮蔽物ではない）。</p>
+
+    <h2>属性</h2>
+    <label class="check"><input type="checkbox" data-attr="occluded"> occluded</label>
+    <label class="check"><input type="checkbox" data-attr="truncated"> truncated</label>
+    <label class="check"><input type="checkbox" data-attr="iscrowd"> iscrowd</label>
+
+    <h2>VLM</h2>
+    <label class="block">base_url <input data-path="vlm.base_url" size="50"></label>
+    <label class="block">モデル <input data-path="vlm.model"></label>
+    <label class="block">Model Profile <select data-path="vlm.profile" id="profile-select"></select> <span id="profile-desc" class="muted"></span></label>
+    <label class="block">API キー <input type="password" data-path="vlm.api_key" data-type="nullable" autocomplete="off" size="40" placeholder="未設定（環境変数 VH_API_KEY を推奨）"></label>
+    <p class="muted">ここに入力したキーはデータベースに平文で保存されます。</p>
+    <label>temperature <input type="number" step="0.1" min="0" data-path="vlm.temperature" data-type="number"></label>
+    <label>max_tokens <input type="number" min="1" data-path="vlm.max_tokens" data-type="int"></label>
+    <label>タイムアウト（秒） <input type="number" min="1" data-path="vlm.timeout_s" data-type="number"></label>
+    <div class="row"><button type="button" id="btn-vlm-test">接続テスト</button><span id="vlm-test" class="muted"></span></div>
+
+    <h2>SAM2</h2>
+    <label class="block">モデル <select data-path="sam.model">
+      <option value="facebook/sam2.1-hiera-small">sam2.1-hiera-small（既定）</option>
+      <option value="facebook/sam2.1-hiera-tiny">sam2.1-hiera-tiny（省メモリ）</option>
+    </select></label>
+
+    <h2>フィードバック記憶（L3）</h2>
+    <label>few-shot 例示の枚数 <input type="number" min="0" max="8" data-path="memory.max_examples" data-type="int"></label>
+    <label class="check"><input type="checkbox" data-path="memory.use_guidelines"> 有効なガイドラインを検出プロンプトに入れる</label>
+
+    <h2>後処理</h2>
+    <label class="check"><input type="checkbox" data-path="postprocess.exclusive"> 個体間の重なりを排他化する</label>
+    <label>occluded 推定: 削られた割合 <input type="number" step="0.01" min="0" max="1" data-path="postprocess.occluded_loss_ratio" data-type="number"></label>
+    <label>輪郭の接触割合（0 で無効） <input type="number" step="0.01" min="0" max="1" data-path="postprocess.contact_ratio" data-type="number"></label>
+
+    <div class="row sticky">
+      <button class="primary">保存</button>
+      <button type="button" id="btn-settings-reset">取り消し</button>
+      <span id="settings-msg" class="muted"></span>
+    </div>
+  </form>
+  <details class="card wide">
+    <summary>YAML で編集（全項目）</summary>
+    <textarea id="config-yaml" rows="24" spellcheck="false"></textarea>
+    <div class="row"><button type="button" id="btn-yaml-save">YAML を保存</button></div>
+  </details>
 </main>
 
 <main id="view-editor" class="view" hidden>
