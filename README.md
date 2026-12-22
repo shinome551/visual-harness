@@ -67,11 +67,13 @@ curl -fsSL https://ollama.com/download/ollama-linux-amd64.tar.zst | zstd -d | ta
 
 ### 1 枚だけ試す
 
+`/path/to/horse.jpg` は手元の画像のパスに置き換える（リポジトリにサンプル画像は含まれない）。
+
 ```bash
-uv run vh predict sample/PC121758.JPG -o out
+uv run vh predict /path/to/horse.jpg -o out
 ```
 
-`out/PC121758.png`（マスクを重ねた可視化）と `out/PC121758.json`（検出結果、マスクの RLE、VLM の生の応答）が出力される。
+`out/horse.png`（マスクを重ねた可視化）と `out/horse.json`（検出結果、マスクの RLE、VLM の生の応答）が出力される。
 
 ### プロジェクトとしてレビューする
 
@@ -190,3 +192,7 @@ VLM は擬似サーバに差し替えて、SAM2 は実物を使う。ブラウ�
 - L2 で VLM が返す bbox は位置がずれやすい。提案は必ず確認してから適用する。
 - 温度 0 でも、Ollama の出力は実行ごとに変わる。同じプロンプトでも、サーバの状態によって検出数が 3〜5 頭変わることを確認している。プロンプトの文面を少し変えただけでも大きく変わる。
 - `occluded` を輪郭から推定する処理は、地面に立つ動物を横から撮った写真を前提にしている。閾値は少数の画像で決めたもの。
+
+## ライセンス
+
+[Apache License 2.0](LICENSE)
