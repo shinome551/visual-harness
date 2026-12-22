@@ -1,0 +1,16 @@
+# プロジェクト設定の例（vh predict -c examples/horse.yaml）
+classes:
+  - name: horse
+    description: "馬。仔馬も含む"
+policy:
+  include_tack: true
+  include_rider: false
+  min_visible_ratio: 0.0
+  extra_instructions: ""
+attributes: [occluded, truncated, iscrowd]
+vlm:
+  base_url: http://127.0.0.1:11434/v1
+  model: gemma4:e4b
+  profile: gemma4
+sam:
+  model: facebook/sam2.1-hiera-small
