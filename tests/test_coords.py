@@ -2,7 +2,7 @@
 
 import pytest
 
-from vharness.vlm.profiles import BUILTIN, ModelProfile, ResizeRule, load_profiles, qwen_smart_resize, target_size, to_pixel_bbox, to_pixel_point
+from vharness.vlm.profiles import BUILTIN, from_pixel_bbox, ModelProfile, ResizeRule, load_profiles, qwen_smart_resize, target_size, to_pixel_bbox, to_pixel_point
 
 ORIG = (5184, 3888)
 
@@ -68,3 +68,13 @@ def test_profile_yaml_extends_builtin(tmp_path):
     assert (p.coord_format, p.bbox_order, p.json_mode, p.resize.max_side) == ("norm1000", "yxyx", True, 896)
     assert target_size(p, *ORIG) == (896, 672)
     assert isinstance(p.resize, ResizeRule)
+
+
+@pytest.mark.parametrize("name", sorted(BUILTIN))
+def test_few_shot_answer_roundtrip(name):
+    """L3 の例示: 元画像 bbox → モデル座標 → 元画像 bbox が丸め誤差内で戻る。"""
+    p = BUILTIN[name]
+    sent = target_size(p, *ORIG)
+    box = [123.0, 456.0, 3210.0, 3001.0]
+    tol = max(ORIG[0] / sent[0], 5.184)  # モデル座標 1 単位ぶん
+    assert to_pixel_bbox(p, from_pixel_bbox(p, box, sent, ORIG), sent, ORIG) == pytest.approx(box, abs=tol)

@@ -83,6 +83,9 @@ class Store:
         with self.tx() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(projects)")}
+            if "memory_version" not in cols:
+                c.execute("ALTER TABLE projects ADD COLUMN memory_version INTEGER NOT NULL DEFAULT 0")
 
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -326,3 +329,58 @@ class Store:
 
     def list_jobs(self, pid: int) -> list[dict]:
         return [dict(r) for r in self._conn().execute("SELECT * FROM jobs WHERE project_id=? ORDER BY id DESC", (pid,))]
+
+    # --- L3 memory ---
+    def bump_memory(self, pid: int) -> int:
+        with self.tx() as c:
+            c.execute("UPDATE projects SET memory_version = memory_version + 1 WHERE id=?", (pid,))
+            return c.execute("SELECT memory_version FROM projects WHERE id=?", (pid,)).fetchone()[0]
+
+    def memory_version(self, pid: int) -> int:
+        return self._conn().execute("SELECT memory_version FROM projects WHERE id=?", (pid,)).fetchone()[0]
+
+    def list_guidelines(self, pid: int, status: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM guidelines WHERE project_id=?", [pid]
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        rows = self._conn().execute(q + " ORDER BY id", args)
+        return [{**dict(r), "origin_event_ids": json.loads(r["origin_event_ids"])} for r in rows]
+
+    def get_guideline(self, gid: int) -> dict | None:
+        r = self._conn().execute("SELECT * FROM guidelines WHERE id=?", (gid,)).fetchone()
+        return {**dict(r), "origin_event_ids": json.loads(r["origin_event_ids"])} if r else None
+
+    def add_guideline(self, pid: int, text: str, status: str = "proposed", origin_event_ids: list[int] | None = None) -> int:
+        with self.tx() as c:
+            return c.execute(
+                "INSERT INTO guidelines(project_id, text, status, origin_event_ids) VALUES(?,?,?,?)",
+                (pid, text, status, json.dumps(origin_event_ids or [])),
+            ).lastrowid
+
+    def update_guideline(self, gid: int, text: str | None = None, status: str | None = None) -> None:
+        with self.tx() as c:
+            if text is not None:
+                c.execute("UPDATE guidelines SET text=? WHERE id=?", (text, gid))
+            if status is not None:
+                c.execute("UPDATE guidelines SET status=? WHERE id=?", (status, gid))
+
+    def delete_guideline(self, gid: int) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM guidelines WHERE id=?", (gid,))
+
+    def project_events(self, pid: int, kinds: tuple[str, ...], approved_only: bool = True) -> list[dict]:
+        q = f"""SELECT e.* FROM feedback_events e JOIN images i ON i.id=e.image_id
+                WHERE i.project_id=? AND e.kind IN ({','.join('?' * len(kinds))})"""
+        if approved_only:
+            q += " AND i.status='approved'"
+        rows = self._conn().execute(q + " ORDER BY e.id", (pid, *kinds))
+        return [{**dict(r), "payload": json.loads(r["payload_json"])} for r in rows]
+
+    def approved_with_corrections(self, pid: int, kinds: tuple[str, ...]) -> list[dict]:
+        """承認済み画像を修正量の多い順（同数なら新しい順）に返す。"""
+        q = f"""SELECT i.*, (SELECT COUNT(*) FROM feedback_events e WHERE e.image_id=i.id
+                  AND e.kind IN ({','.join('?' * len(kinds))})) AS corrections
+                FROM images i WHERE i.project_id=? AND i.status='approved'
+                ORDER BY corrections DESC, i.updated_at DESC"""
+        return [dict(r) for r in self._conn().execute(q, (*kinds, pid))]

@@ -98,8 +98,59 @@ async function openProject(pid) {
   $("#status-filter").value = S.statusFilter;
   $("#btn-export").href = `/api/projects/${pid}/export/coco`;
   await refreshImages();
+  await refreshMemory();
   pollJobs();
 }
+
+// ---------------- L3 memory ----------------
+async function refreshMemory() {
+  const pid = S.project.id;
+  const [gs, mem] = await Promise.all([api("GET", `/api/projects/${pid}/guidelines`), api("GET", `/api/projects/${pid}/memory`)]);
+  $("#mem-version").textContent = `v${mem.version}`;
+  $("#examples").innerHTML = mem.examples.length
+    ? "例示: " + mem.examples.map((e) => `<a href="#/i/${e.image_id}">#${e.image_id}</a>`).join(" ")
+    : "例示: なし（承認済み画像がありません）";
+  const ul = $("#guidelines");
+  ul.innerHTML = "";
+  for (const g of gs) {
+    const li = document.createElement("li");
+    li.dataset.id = g.id;
+    li.innerHTML = `<span class="badge ${g.status}">${g.status}</span><input type="text"><button data-s="active">採用</button><button data-s="rejected">却下</button><button class="del">削除</button>`;
+    const input = li.querySelector("input");
+    input.value = g.text;
+    input.addEventListener("change", () => guidelineOp("PATCH", g.id, { text: input.value }));
+    li.querySelectorAll("[data-s]").forEach((b) => {
+      b.disabled = g.status === b.dataset.s;
+      b.addEventListener("click", () => guidelineOp("PATCH", g.id, { status: b.dataset.s }));
+    });
+    li.querySelector(".del").addEventListener("click", () => guidelineOp("DELETE", g.id));
+    ul.append(li);
+  }
+}
+
+async function guidelineOp(method, gid, body) {
+  try { await api(method, `/api/guidelines/${gid}`, body); await refreshMemory(); }
+  catch (e) { toast(e.message); }
+}
+
+$("#guideline-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("POST", `/api/projects/${S.project.id}/guidelines`, { text: e.target.text.value });
+    e.target.reset();
+    await refreshMemory();
+  } catch (err) { toast(err.message); }
+});
+
+$("#btn-propose").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  try {
+    const gs = await api("POST", `/api/projects/${S.project.id}/guidelines:propose`);
+    toast(gs.length ? `${gs.length} 件の案を追加しました` : "案は生成されませんでした", gs.length > 0);
+    await refreshMemory();
+  } catch (err) { toast(err.message); }
+  finally { e.target.disabled = false; }
+});
 
 async function refreshImages() {
   const pid = S.project.id;
@@ -167,6 +218,7 @@ async function openImage(iid) {
   await loadProject(im.project_id);
   S.image = im;
   S.sel = [];
+  clearProposals();
   setMode("edit");
   crumbs();
   $("#crumbs").append(` / ${im.path.split("/").pop()}`);
@@ -288,6 +340,21 @@ function draw() {
       ctx.stroke();
     });
   }
+  (S.proposals || []).forEach((p, k) => {
+    if (!p.checked) return;
+    if (p._layer) ctx.drawImage(p._layer, 0, 0, V.img.width, V.img.height);
+    const box = p.kind === "add" ? p.box : (S.insts.find((i) => i.id === p.instance_id) || {}).bbox;
+    if (!box) return;
+    const [x1, y1] = fromOrig(box.slice(0, 2)), [x2, y2] = fromOrig(box.slice(2));
+    ctx.setLineDash([10 / V.zoom, 6 / V.zoom]);
+    ctx.strokeStyle = p.kind === "add" ? "#ffd33d" : p.kind === "remove" ? "#f85149" : "#a371f7";
+    ctx.lineWidth = 3 / V.zoom;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    ctx.setLineDash([]);
+    ctx.font = `bold ${16 / V.zoom}px sans-serif`;
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillText(`提案${k + 1}`, x1 + 3 / V.zoom, y2 - 6 / V.zoom);
+  });
   if (drag && drag.kind === "box" && drag.moved) {
     ctx.strokeStyle = S.mode === "new" || !s ? "#ffd33d" : "#fff";
     ctx.lineWidth = lw;
@@ -456,6 +523,80 @@ $("#btn-repredict").addEventListener("click", () => {
     await loadInstances();
     S.image.status = "predicted";
   });
+});
+
+// ---- L2 再問合せ ----
+function clearProposals() {
+  S.proposals = null;
+  S.requeryEvent = null;
+  $("#proposals").hidden = true;
+  $("#l2-status").textContent = "";
+}
+
+function proposalText(p) {
+  const n = (id) => S.insts.findIndex((i) => i.id === id) + 1;
+  if (p.kind === "add") return `追加: ${p.label}`;
+  if (p.kind === "remove") return `削除: #${n(p.instance_id)} ${p.label}`;
+  return `ラベル変更: #${n(p.instance_id)} ${p.from} → ${p.label}`;
+}
+
+function renderProposals() {
+  const ul = $("#proposal-list");
+  ul.innerHTML = "";
+  S.proposals.forEach((p, k) => {
+    const li = document.createElement("li");
+    li.innerHTML = `<input type="checkbox" ${p.checked ? "checked" : ""}><span>提案${k + 1} ${proposalText(p)}</span>`;
+    li.querySelector("input").addEventListener("change", (e) => { p.checked = e.target.checked; draw(); });
+    ul.append(li);
+  });
+  $("#proposals").hidden = S.proposals.length === 0;
+}
+
+$("#btn-requery").addEventListener("click", async (e) => {
+  const text = $("#feedback").value.trim();
+  if (!text) return toast("指摘を入力してください");
+  e.target.disabled = true;
+  $("#l2-status").textContent = "問い合わせ中…";
+  try {
+    const r = await api("POST", `/api/images/${S.image.id}:requery?max=${DISPLAY_MAX}`, { text });
+    S.requeryEvent = r.event_id;
+    S.proposals = r.proposals.map((p) => {
+      p.checked = true;
+      if (p.preview_rle) {
+        const m = rleDecode(p.preview_rle);
+        const c = document.createElement("canvas");
+        c.width = m.w; c.height = m.h;
+        const g = c.getContext("2d"), id = g.createImageData(m.w, m.h);
+        for (let i = 0; i < m.data.length; i++) if (m.data[i]) { const o = i * 4; id.data[o] = 255; id.data[o + 1] = 211; id.data[o + 2] = 61; id.data[o + 3] = 120; }
+        g.putImageData(id, 0, 0);
+        p._layer = c;
+      }
+      return p;
+    });
+    $("#l2-status").textContent = r.proposals.length ? `${r.proposals.length} 件の提案（${(r.latency_ms / 1000).toFixed(1)} 秒）` : "変更の提案はありませんでした。L1 操作で直してください";
+    renderProposals();
+    draw();
+  } catch (err) { toast(err.message); $("#l2-status").textContent = ""; }
+  finally { e.target.disabled = false; }
+});
+
+$("#btn-apply").addEventListener("click", () => {
+  const accept = S.proposals.map((p, k) => (p.checked ? k : -1)).filter((k) => k >= 0);
+  const eid = S.requeryEvent;
+  run(async () => {
+    await api("POST", `/api/images/${S.image.id}/requery/${eid}:apply`, { accept });
+    clearProposals();
+    $("#feedback").value = "";
+    await loadInstances();
+    toast(`${accept.length} 件を適用しました`, true);
+  });
+});
+
+$("#btn-discard").addEventListener("click", async () => {
+  // 全件却下も記録する（L3 の素材）
+  if (S.requeryEvent) await api("POST", `/api/images/${S.image.id}/requery/${S.requeryEvent}:apply`, { accept: [] });
+  clearProposals();
+  draw();
 });
 
 // ---- mouse ----

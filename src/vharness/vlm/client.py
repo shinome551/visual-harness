@@ -78,7 +78,7 @@ class VLMClient:
             for ex in ctx.examples:
                 if ex.image_jpeg is None:
                     continue
-                text = detection_prompt(cfg, self.profile, ex.sent_size, PromptContext())
+                text = detection_prompt(cfg, self.profile, ex.sent_size, PromptContext(), include_aux=False)
                 msgs.append({"role": "user", "content": [image_part(ex.image_jpeg), {"type": "text", "text": text}]})
                 msgs.append({"role": "assistant", "content": ex.answer_json})
         text = detection_prompt(cfg, self.profile, sent_size, ctx)

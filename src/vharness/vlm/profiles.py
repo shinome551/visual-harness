@@ -149,3 +149,21 @@ def load_profiles(path: str | Path | None = None) -> dict[str, ModelProfile]:
             p = ModelProfile.model_validate(merged)
             profiles[p.name] = p
     return profiles
+
+
+def from_pixel_bbox(profile: ModelProfile, bbox: list[float], sent: tuple[int, int], orig: tuple[int, int]) -> list[int | float]:
+    """元画像 xyxy ピクセル → モデル座標（few-shot の正解や Set-of-Mark の説明に使う）。"""
+    if profile.coord_format == "abs_resized":
+        sx, sy = sent[0] / orig[0], sent[1] / orig[1]
+        nd = 0
+    elif profile.coord_format == "norm1000":
+        sx, sy = 1000.0 / orig[0], 1000.0 / orig[1]
+        nd = 0
+    else:
+        sx, sy = 1.0 / orig[0], 1.0 / orig[1]
+        nd = 3
+    x1, y1, x2, y2 = bbox
+    v = [x1 * sx, y1 * sy, x2 * sx, y2 * sy]
+    if profile.bbox_order == "yxyx":
+        v = [v[1], v[0], v[3], v[2]]
+    return [round(a, nd) if nd else int(round(a)) for a in v]

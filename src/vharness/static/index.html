@@ -43,6 +43,19 @@
     <a id="btn-export" class="button" download="coco.json">COCO 出力</a>
   </section>
   <div id="job"></div>
+  <details id="memory" class="card wide">
+    <summary>フィードバック記憶（L3） <span id="mem-version" class="badge"></span></summary>
+    <p class="muted">有効なガイドラインは検出プロンプトに入ります。承認済み画像のうち修正の多いものが例示として送られます。</p>
+    <ul id="guidelines" class="plain"></ul>
+    <form id="guideline-form" class="row">
+      <input name="text" placeholder="ガイドラインを直接追加（例: 柵の影は馬ではない）" size="60" required>
+      <button>追加</button>
+    </form>
+    <div class="row">
+      <button id="btn-propose">修正履歴からガイドライン案を生成</button>
+      <span id="examples" class="muted"></span>
+    </div>
+  </details>
   <div id="image-grid"></div>
 </main>
 
@@ -64,6 +77,14 @@
       <label>新規ラベル <select id="new-label"></select></label>
     </div>
     <ol id="inst-list"></ol>
+    <section id="l2">
+      <textarea id="feedback" rows="2" placeholder="VLM への指摘（例: 右奥の馬が見落とされている / 3 は人なので誤検出）"></textarea>
+      <div class="row"><button id="btn-requery">VLM に再問合せ</button><span id="l2-status" class="muted"></span></div>
+      <div id="proposals" hidden>
+        <ul id="proposal-list" class="plain"></ul>
+        <div class="row"><button id="btn-apply" class="primary">選択した提案を適用</button><button id="btn-discard">破棄</button></div>
+      </div>
+    </section>
     <div class="row wrap">
       <button id="btn-approve" class="primary" title="A">承認して次へ</button>
       <button id="btn-skip">スキップ</button>

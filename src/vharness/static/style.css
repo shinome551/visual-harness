@@ -43,3 +43,12 @@ button:disabled { opacity: .5; }
 #inst-list .score { font-size: 12px; color: var(--muted); margin-left: auto; }
 #toast { color: var(--warn); }
 #toast.ok { color: var(--ok); }
+.card.wide { max-width: none; margin-bottom: 12px; }
+.muted { color: var(--muted); font-size: 12px; }
+summary { cursor: pointer; font-weight: 600; }
+#guidelines li { display: flex; gap: 6px; align-items: center; }
+#guidelines li input[type=text] { flex: 1; }
+.badge.active { background: #1f4d2b; } .badge.proposed { background: #4d3d12; } .badge.rejected { background: #4d1f1f; }
+#l2 { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+#feedback { width: 100%; background: #2b2f36; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: inherit; resize: vertical; }
+#proposal-list li { display: flex; gap: 6px; align-items: center; font-size: 13px; }

@@ -79,6 +79,8 @@ class FakeVLM:
         body = json.loads(request.content)
         self.requests.append(body)
         r = self.responses[min(len(self.requests) - 1, len(self.responses) - 1)]
+        if callable(r):
+            r = r(body)
         if isinstance(r, int):
             return httpx.Response(r, json={"error": "boom"})
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": r}}]})
@@ -110,6 +112,32 @@ def artifacts(request) -> Path:
     return p
 
 
+def last_text(body: dict) -> str:
+    c = body["messages"][-1]["content"]
+    return c if isinstance(c, str) else next(p["text"] for p in c if p["type"] == "text")
+
+
+def norm_box(scene: Scene, name: str) -> list[int]:
+    W, H = scene.size
+    x1, y1, x2, y2 = scene.boxes[name]
+    return [round(y1 / H * 1000), round(x1 / W * 1000), round(y2 / H * 1000), round(x2 / W * 1000)]
+
+
+def router(scene: Scene):
+    """プロンプトで応答を切り替える擬似 VLM。
+    検出: 馬 B を見落とす / 再問合せ: B を追加・A の重複追加・#1 の誤った削除 / ガイドライン: 2 件。"""
+
+    def respond(body: dict) -> str:
+        t = last_text(body)
+        if "Reviewer feedback" in t:
+            return json.dumps({"add": [{"label": "horse", "box_2d": norm_box(scene, "B")}, {"label": "horse", "box_2d": norm_box(scene, "A")}], "remove": [1], "relabel": []})
+        if "Reviewers corrected" in t:
+            return '```json\n["Detect horses cut off at the image edge.", "Do not merge a person into a horse."]\n```'
+        return gemma_answer(scene, omit=("B",))
+
+    return respond
+
+
 @pytest.fixture
 def app_env(tmp_path, sam):
     """合成画像 2 枚を登録したプロジェクトと API。VLM は馬 B を見落とす。"""
@@ -127,11 +155,11 @@ def app_env(tmp_path, sam):
     store = Store(tmp_path / "vh.db")
     pid = store.create_project("t", ProjectConfig())
     store.import_dir(pid, imgs)
-    vlm = FakeVLM([gemma_answer(s1, omit=("B",))])
+    vlm = FakeVLM([router(s1)])
     rt = Runtime(store, sam=sam, vlm_transport=vlm.transport)
     app = create_app(store, rt, cache_dir=tmp_path / "cache")
     ids = {r["path"]: r["id"] for r in store.list_images(pid)}
     return {
-        "client": TestClient(app), "app": app, "store": store, "rt": rt, "pid": pid,
+        "client": TestClient(app), "app": app, "store": store, "rt": rt, "pid": pid, "vlm": vlm,
         "scenes": {ids[str(s1.path)]: s1, ids[str(s2.path)]: s2},
     }

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .config import ProjectConfig
+from .memory import Memory
 from .pipeline import Pipeline, load_image
 from .seg.sam import Sam2Segmenter
 from .store import Store
@@ -44,6 +45,7 @@ class Runtime:
         self._jobs: queue.Queue = queue.Queue()
         self._worker: threading.Thread | None = None
         self._cancel: set[int] = set()
+        self.memory = Memory(store)
 
     # --- shared resources ---
     def sam(self, cfg: ProjectConfig) -> Sam2Segmenter:
@@ -76,9 +78,10 @@ class Runtime:
                 self._img_cache.pop(self._img_order.pop(0), None)
             return img
 
-    def memory_context(self, pid: int) -> tuple[PromptContext, int]:
-        """L3 のガイドライン・例示（フェーズ4で実装）。"""
-        return PromptContext(), 0
+    def memory_context(self, pid: int, exclude: int | None = None) -> tuple[PromptContext, int]:
+        """L3 のガイドライン・例示とメモリのバージョン。"""
+        pipe = self.pipeline(pid)
+        return self.memory.context(pid, pipe.cfg, pipe.vlm, exclude)
 
     # --- predict ---
     def predict_image(self, image_id: int) -> int:
@@ -86,7 +89,7 @@ class Runtime:
         pid = row["project_id"]
         pipe = self.pipeline(pid)
         img = self.image(image_id)
-        ctx, mem_ver = self.memory_context(pid)
+        ctx, mem_ver = self.memory_context(pid, exclude=image_id)
         try:
             res = pipe.predict(img, key=image_key(image_id), ctx=ctx)
         except Exception as e:

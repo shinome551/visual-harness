@@ -42,12 +42,12 @@ class Editor:
         inst.attrs["truncated"] = is_truncated(bb, size, cfg.postprocess.truncation_margin_px)
         return inst
 
-    def _segment(self, image_id: int, prompt: SamPrompt) -> tuple[np.ndarray, float]:
+    def _segment(self, image_id: int, prompt: SamPrompt, expand: bool = False) -> tuple[np.ndarray, float, SamPrompt]:
+        """expand=True は VLM 由来の bbox（狭めに出がち）に使う。ユーザー入力はそのまま使う。"""
         pid = self.store.get_image(image_id)["project_id"]
         pipe = self.rt.pipeline(pid)
         img = self.rt.image(image_id)
-        mask, score, _ = pipe.segment_prompt(image_key(image_id), img, prompt, expand=False)
-        return mask, score
+        return pipe.segment_prompt(image_key(image_id), img, prompt, expand=expand)
 
     def refine(self, image_id: int, inst_id: int, box=None, points=None, labels=None) -> dict:
         """点・bbox で SAM2 を再推論する。points/labels は累積済みの全点を受け取る。"""
@@ -61,7 +61,7 @@ class Editor:
         if prompt.points and (not prompt.labels or len(prompt.labels) != len(prompt.points)):
             raise EditError("points and labels length mismatch")
         before = int(inst.mask.sum())
-        inst.mask, inst.score = self._segment(image_id, prompt)
+        inst.mask, inst.score, _ = self._segment(image_id, prompt)
         inst.sam_prompt = {**inst.sam_prompt, **prompt.to_json()}
         inst.source = "user"
         self._finish(image_id, inst)
@@ -72,15 +72,15 @@ class Editor:
         self._touch(image_id)
         return self.store.get_instance(inst_id)
 
-    def create(self, image_id: int, label: str, box=None, points=None, labels=None) -> dict:
+    def create(self, image_id: int, label: str, box=None, points=None, labels=None, origin: str = "user", expand: bool = False) -> dict:
         if box is None and not points:
             raise EditError("box or points required")
         prompt = SamPrompt(box=box, points=points or None, labels=labels or ([1] * len(points) if points else None))
-        mask, score = self._segment(image_id, prompt)
-        inst = Instance(label, box or [0, 0, 0, 0], mask, score, "user", {"occluded": False, "iscrowd": False}, prompt.to_json())
+        mask, score, used = self._segment(image_id, prompt, expand=expand)
+        inst = Instance(label, box or [0, 0, 0, 0], mask, score, "user", {"occluded": False, "iscrowd": False}, used.to_json())
         self._finish(image_id, inst)
         new_id = self.store.add_instance(image_id, inst)
-        self.store.add_event(image_id, "add", {"instance_id": new_id, "label": label, "prompt": prompt.to_json(), "bbox": inst.bbox})
+        self.store.add_event(image_id, "add", {"instance_id": new_id, "label": label, "prompt": used.to_json(), "bbox": inst.bbox, "origin": origin})
         self._touch(image_id)
         return self.store.get_instance(new_id)
 

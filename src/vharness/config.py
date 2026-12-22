@@ -50,6 +50,12 @@ class PostprocessSettings(BaseModel):
     truncation_margin_px: int = 2
 
 
+class MemorySettings(BaseModel):
+    max_examples: int = 2  # few-shot に使う承認済み画像の最大枚数（K）
+    use_guidelines: bool = True
+    max_guideline_proposals: int = 3
+
+
 class ProjectConfig(BaseModel):
     classes: list[ClassDef] = Field(default_factory=lambda: [ClassDef(name="horse", description="馬。仔馬も含む")])
     policy: Policy = Field(default_factory=Policy)
@@ -57,6 +63,7 @@ class ProjectConfig(BaseModel):
     vlm: VLMSettings = Field(default_factory=VLMSettings)
     sam: SAMSettings = Field(default_factory=SAMSettings)
     postprocess: PostprocessSettings = Field(default_factory=PostprocessSettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
     profiles_file: str | None = None  # 追加の Model Profile YAML
 
     @property

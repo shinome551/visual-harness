@@ -20,6 +20,7 @@ class FewShotExample:
     answer_json: str
     sent_size: tuple[int, int] = (1000, 1000)
     summary: str = ""
+    image_id: int | None = None
 
 
 @dataclass
@@ -28,31 +29,35 @@ class PromptContext:
     examples: list[FewShotExample] = field(default_factory=list)
 
 
-def _targets(cfg: ProjectConfig) -> str:
+def _targets(cfg: ProjectConfig, aux: list[str]) -> str:
     parts = [f"{c.name} ({c.description})" if c.description else c.name for c in cfg.classes]
-    parts += [f"{a} (any person)" for a in cfg.aux_classes]
+    parts += [f"{a} (any person)" for a in aux]
     return ", ".join(parts)
 
 
-def detection_prompt(cfg: ProjectConfig, profile: ModelProfile, sent: tuple[int, int], ctx: PromptContext) -> str:
+def detection_prompt(
+    cfg: ProjectConfig, profile: ModelProfile, sent: tuple[int, int], ctx: PromptContext, include_aux: bool = True
+) -> str:
+    """include_aux=False は few-shot 例示のターン用（例示の正解には補助クラスが無いため）。"""
     p = cfg.policy
-    labels = cfg.class_names + cfg.aux_classes
+    aux = cfg.aux_classes if include_aux else []
+    labels = cfg.class_names + aux
     lines = [
-        f"Detect every individual of: {_targets(cfg)}. Include small, background, partially hidden and cut-off individuals.",
+        f"Detect every individual of: {_targets(cfg, aux)}. Include small, background, partially hidden and cut-off individuals.",
     ]
     whole = "the whole animal including head, legs and tail"
     lines.append(f"Each box must enclose {whole}{' and its tack' if p.include_tack else ''}.")
-    if not p.include_rider and cfg.aux_classes:
+    if not p.include_rider and aux:
         lines.append("People are separate objects, never part of an animal.")
     if p.min_visible_ratio > 0:
         lines.append(f"Skip individuals with less than {int(p.min_visible_ratio * 100)}% visible.")
     if p.extra_instructions.strip():
         lines.append(p.extra_instructions.strip())
-    for g in ctx.guidelines:
-        lines.append(g.strip())
     if ctx.examples and not profile.supports_multi_image:
         lines += [e.summary for e in ctx.examples if e.summary]
     keys = f'"label", "{profile.bbox_key}", "occluded"'
     fmt = f'{{"objects": [{{{keys}}}, ...]}}' if profile.json_mode else f"JSON list of {{{keys}}}"
     lines.append(f"Return {fmt}. label is one of {labels}. {describe_coords(profile, sent)}")
+    # ガイドラインは末尾に置く（Gemma 4 E4B の実測: 先頭 2〜3 頭 / 中間 4 頭 / 末尾 5 頭、無し 6 頭）
+    lines += [f"Also: {g.strip()}" for g in ctx.guidelines]
     return "\n".join(lines)

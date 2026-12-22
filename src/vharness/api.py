@@ -15,6 +15,8 @@ from pydantic import BaseModel, ValidationError
 from .coco import export_coco
 from .config import ProjectConfig
 from .edit import Editor, EditError, display_rle
+from .memory import NoNewFeedback
+from . import requery as l2
 from .service import Runtime, image_key
 from .store import STATUSES, Store
 
@@ -61,6 +63,27 @@ class EraseIn(BaseModel):
 
 class MergeIn(BaseModel):
     ids: list[int]
+
+
+class RequeryIn(BaseModel):
+    text: str
+
+
+class ApplyIn(BaseModel):
+    accept: list[int]
+
+
+class GuidelineIn(BaseModel):
+    text: str
+    status: str = "active"
+
+
+class GuidelinePatch(BaseModel):
+    text: str | None = None
+    status: str | None = None
+
+
+GUIDELINE_STATUSES = ("proposed", "active", "rejected")
 
 
 def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | None = None) -> FastAPI:
@@ -274,6 +297,7 @@ def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | N
         im = image_or_404(iid)
         store.set_status(iid, "approved")
         store.add_event(iid, "approve", {"n_instances": len(store.list_instances(iid, with_mask=False))})
+        store.bump_memory(im["project_id"])  # 例示の候補が変わる
         nxt = store.next_image(im["project_id"], after=iid)
         return {"ok": True, "next_id": nxt["id"] if nxt else None}
 
@@ -291,6 +315,78 @@ def create_app(store: Store, runtime: Runtime | None = None, cache_dir: Path | N
         image_or_404(iid)
         n = rt.predict_image(iid)
         return {"ok": True, "n_instances": n}
+
+    # --- L2 ---
+    @app.post("/api/images/{iid}:requery")
+    def requery(iid: int, body: RequeryIn, max: int | None = None):
+        im = image_or_404(iid)
+        if not body.text.strip():
+            raise HTTPException(400, "empty feedback")
+        scale = min(1.0, max / max_side(im)) if max else 1.0
+        return l2.requery(rt, iid, body.text.strip(), scale)
+
+    @app.post("/api/images/{iid}/requery/{eid}:apply")
+    def requery_apply(iid: int, eid: int, body: ApplyIn):
+        image_or_404(iid)
+        return l2.apply(rt, iid, eid, body.accept)
+
+    # --- L3 ---
+    @app.get("/api/projects/{pid}/guidelines")
+    def list_guidelines(pid: int):
+        project_or_404(pid)
+        return store.list_guidelines(pid)
+
+    @app.post("/api/projects/{pid}/guidelines", status_code=201)
+    def add_guideline(pid: int, body: GuidelineIn):
+        project_or_404(pid)
+        if body.status not in GUIDELINE_STATUSES or not body.text.strip():
+            raise HTTPException(400, "bad guideline")
+        g = store.add_guideline(pid, body.text.strip(), body.status)
+        if body.status == "active":
+            store.bump_memory(pid)
+        return store.get_guideline(g)
+
+    @app.post("/api/projects/{pid}/guidelines:propose")
+    def propose(pid: int):
+        project_or_404(pid)
+        pipe = rt.pipeline(pid)
+        try:
+            return rt.memory.propose_guidelines(pid, pipe.cfg, pipe.vlm)
+        except NoNewFeedback as e:
+            raise HTTPException(409, str(e))
+
+    @app.patch("/api/guidelines/{gid}")
+    def patch_guideline(gid: int, body: GuidelinePatch):
+        g = store.get_guideline(gid)
+        if g is None:
+            raise HTTPException(404, "guideline not found")
+        if body.status is not None and body.status not in GUIDELINE_STATUSES:
+            raise HTTPException(400, "bad status")
+        store.update_guideline(gid, body.text.strip() if body.text else None, body.status)
+        if g["status"] == "active" or body.status == "active":
+            store.bump_memory(g["project_id"])
+        return store.get_guideline(gid)
+
+    @app.delete("/api/guidelines/{gid}", status_code=204)
+    def delete_guideline(gid: int):
+        g = store.get_guideline(gid)
+        if g is None:
+            raise HTTPException(404, "guideline not found")
+        store.delete_guideline(gid)
+        if g["status"] == "active":
+            store.bump_memory(g["project_id"])
+        return Response(status_code=204)
+
+    @app.get("/api/projects/{pid}/memory")
+    def memory(pid: int):
+        """次の検出で使われるメモリ（どのフィードバックが効くかの確認用）。"""
+        project_or_404(pid)
+        ctx, ver = rt.memory_context(pid)
+        return {
+            "version": ver,
+            "guidelines": ctx.guidelines,
+            "examples": [{"image_id": e.image_id, "summary": e.summary} for e in ctx.examples],
+        }
 
     @app.get("/")
     def index():

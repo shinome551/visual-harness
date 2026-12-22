@@ -120,3 +120,49 @@ def test_review_flow(server, page, app_env, artifacts):
     assert kinds == ["add", "erase", "patch", "approve"]
     page.wait_for_function("document.querySelectorAll('#inst-list li').length >= 1")
     page.screenshot(path=artifacts / "4_next.png")
+
+
+def test_requery_and_guidelines_ui(server, page, app_env, artifacts):
+    """L2: 指摘 → 提案を確認して一部だけ適用 / L3: 承認後にガイドライン案を生成して採用。"""
+    c, store, pid = app_env["client"], app_env["store"], app_env["pid"]
+    iid, s = next(iter(app_env["scenes"].items()))
+    job = c.post(f"/api/projects/{pid}/predict", json={}).json()
+    while store.get_job(job["id"])["status"] in ("queued", "running"):
+        time.sleep(0.1)
+
+    page.goto(f"{server}/#/i/{iid}")
+    page.wait_for_function("document.querySelectorAll('#inst-list li').length === 1")
+    page.fill("#feedback", "右の馬が見落とされている")
+    page.get_by_role("button", name="VLM に再問合せ").click()
+    page.wait_for_function("document.querySelectorAll('#proposal-list li').length === 2")
+    assert page.inner_text("#proposal-list") == "提案1 追加: horse\n提案2 削除: #1 horse"
+    page.screenshot(path=artifacts / "1_proposals.png")
+    page.locator("#proposal-list li").nth(1).locator("input").uncheck()  # 誤った削除は採用しない
+    page.get_by_role("button", name="選択した提案を適用").click()
+    page.wait_for_function("document.querySelectorAll('#inst-list li').length === 2")
+    assert page.is_hidden("#proposals")
+    page.screenshot(path=artifacts / "2_applied.png")
+
+    page.get_by_role("button", name="承認して次へ").click()
+    page.wait_for_function(f"location.hash !== '#/i/{iid}'")
+
+    page.goto(f"{server}/#/p/{pid}")
+    page.click("#memory summary")
+    page.wait_for_function("document.querySelector('#mem-version').textContent === 'v1'")
+    assert f"#{iid}" in page.inner_text("#examples")
+    page.get_by_role("button", name="修正履歴からガイドライン案を生成").click()
+    page.wait_for_function("document.querySelectorAll('#guidelines li').length === 2")
+    first = page.locator("#guidelines li").first
+    first.locator("input").fill("Detect horses cut off at the right edge.")
+    first.locator("input").press("Enter")
+    page.wait_for_timeout(200)
+    first.get_by_role("button", name="採用").click()
+    page.wait_for_function("document.querySelector('#guidelines li .badge').textContent === 'active'")
+    page.screenshot(path=artifacts / "3_guidelines.png")
+    g = store.list_guidelines(pid)
+    assert [(x["text"], x["status"]) for x in g] == [
+        ("Detect horses cut off at the right edge.", "active"),
+        ("Do not merge a person into a horse.", "proposed"),
+    ]
+    ctx, _ = app_env["rt"].memory_context(pid)
+    assert ctx.guidelines == ["Detect horses cut off at the right edge."]
