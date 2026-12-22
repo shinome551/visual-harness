@@ -121,6 +121,17 @@ def test_review_flow(server, page, app_env, artifacts):
     page.wait_for_function("document.querySelectorAll('#inst-list li').length >= 1")
     page.screenshot(path=artifacts / "4_next.png")
 
+    # 承認済みの画像は再推論ボタンを出さず、承認を取り消すと出す
+    page.goto(f"{server}/#/i/{iid}")
+    page.wait_for_function(f"S.image && S.image.id === {iid} && S.image.status === 'approved'")
+    assert page.locator("#btn-repredict").is_hidden()
+    page.get_by_role("button", name="承認を取り消す").click()
+    page.wait_for_function("S.image.status === 'in_review'")
+    assert page.locator("#btn-repredict").is_visible()
+    assert page.locator("#btn-unapprove").is_hidden()
+    assert store.get_image(iid)["status"] == "in_review"
+    page.screenshot(path=artifacts / "5_unapproved.png")
+
 
 def test_requery_and_guidelines_ui(server, page, app_env, artifacts):
     """L2: 指摘 → 提案を確認して一部だけ適用 / L3: 承認後にガイドライン案を生成して採用。"""

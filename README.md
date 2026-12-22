@@ -11,7 +11,7 @@
                           └─ SQLite（画像は元ファイルを参照し、コピーしない）
 ```
 
-仕様の詳細は [SPEC.md](SPEC.md) を参照。
+仕様の詳細は [SPEC.md](SPEC.md)、推論・手動介入・再推論の流れは [docs/workflow.md](docs/workflow.md) を参照。
 
 ## フィードバックの 3 層
 
@@ -169,7 +169,7 @@ UI はすべて次の HTTP API を使う（`/api` 以下）。リクエストと
 | `POST /api/images/{id}/instances`、`PATCH`・`DELETE .../{iid}` | インスタンスの追加・ラベルと属性の変更・削除 |
 | `POST .../{iid}:erase`、`:split`、`/instances:merge` | ブラシ消去・分割・結合 |
 | `POST /api/images/{id}:requery`、`/requery/{eid}:apply` | L2 再問合せと、採用した提案の適用 |
-| `POST /api/images/{id}:approve`、`:skip`、`:predict` | 承認・スキップ・1 枚だけ再推論 |
+| `POST /api/images/{id}:approve`、`:unapprove`、`:skip`、`:predict` | 承認・承認取消・スキップ・1 枚だけ再推論（承認済みは 409） |
 | `GET/POST /api/projects/{id}/guidelines`、`:propose`、`PATCH/DELETE /api/guidelines/{gid}` | L3 ガイドラインの管理と案の生成 |
 | `GET /api/projects/{id}/memory` | 次の検出で使われるガイドラインと例示 |
 | `POST /api/projects/{id}/vlm:test` | VLM への接続テスト |

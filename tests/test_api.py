@@ -88,6 +88,25 @@ def test_l1_edit_flow(app_env):
     assert [im["id"] for im in coco["images"]] == [iid]
     assert sorted(a["iscrowd"] for a in coco["annotations"]) == [0, 1]
 
+    # 承認済みは推論をロックする: 単体は 409、画像 ID 指定のジョブからは除外され、修正が残る
+    n_before = len(c.get(f"{base}").json())
+    assert c.post(f"/api/images/{iid}:predict").status_code == 409
+    j = c.post(f"/api/projects/{pid}/predict", json={"image_ids": [iid]}).json()
+    assert j["total"] == 0
+    assert wait_job(c, j["id"])["status"] == "done"
+    assert len(c.get(f"{base}").json()) == n_before
+    assert store.get_image(iid)["status"] == "approved"
+
+    # 承認を取り消すとロックが外れ、再推論でユーザー修正が置き換わる
+    ver = store.memory_version(pid)
+    assert c.post(f"/api/images/{iid}:unapprove").status_code == 200
+    assert store.get_image(iid)["status"] == "in_review"
+    assert store.memory_version(pid) == ver + 1
+    assert c.post(f"/api/images/{iid}:unapprove").status_code == 409
+    assert c.post(f"/api/images/{iid}:predict").status_code == 200
+    assert store.get_image(iid)["status"] == "predicted"
+    assert all(i["source"] == "vlm" for i in c.get(f"{base}").json())
+
 
 def test_display_masks_and_image_file(app_env):
     c, pid = app_env["client"], app_env["pid"]

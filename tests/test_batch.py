@@ -92,7 +92,7 @@ def test_import_predict_export(tmp_path, sam, artifacts):
 
 
 def test_force_repredict_keeps_reviewed_images(tmp_path, sam):
-    """再推論で、レビュー中・承認済みの画像は上書きしない。"""
+    """再推論で、レビュー中・承認済みの画像は上書きしない。承認済みは画像 ID を指定しても推論しない。"""
     s = make_scene(tmp_path / "a.jpg")
     make_scene(tmp_path / "b.jpg", seed=3)
     store = Store(tmp_path / "vh.db")
@@ -104,6 +104,15 @@ def test_force_repredict_keeps_reviewed_images(tmp_path, sam):
     store.set_status(ids[0], "approved")
     assert rt.select_for_predict(pid, None, force=False) == []
     assert rt.select_for_predict(pid, None, force=True) == [ids[1]]
+    # 画像 ID を明示しても承認済みは除く。ジョブ投入後に承認された画像も上書きしない
+    assert rt.select_for_predict(pid, ids, force=False) == [ids[1]]
+    n0 = len(store.list_instances(ids[0], with_mask=False))
+    store.add_instance(ids[0], store.load_instances(ids[0])[0][1])
+    jid = store.create_job(pid, "predict", 1)
+    rt.run_predict_job(jid, [ids[0]])
+    assert store.get_job(jid)["failed"] == 0
+    assert len(store.list_instances(ids[0], with_mask=False)) == n0 + 1
+    assert store.get_image(ids[0])["status"] == "approved"
 
 
 def test_exclusion_classes_and_geometric_occlusion(tmp_path, sam, artifacts):

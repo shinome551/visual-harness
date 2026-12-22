@@ -372,6 +372,17 @@ def create_app(
         nxt = store.next_image(im["project_id"], after=iid)
         return {"ok": True, "next_id": nxt["id"] if nxt else None}
 
+    @app.post("/api/images/{iid}:unapprove")
+    def unapprove(iid: int):
+        """承認を取り消して in_review に戻す（推論のロックを外す）。"""
+        im = image_or_404(iid)
+        if im["status"] != "approved":
+            raise HTTPException(409, "image is not approved")
+        store.set_status(iid, "in_review")
+        store.add_event(iid, "unapprove", {})
+        store.bump_memory(im["project_id"])  # 例示の候補が変わる
+        return {"ok": True}
+
     @app.post("/api/images/{iid}:skip")
     def skip(iid: int):
         im = image_or_404(iid)
@@ -382,8 +393,9 @@ def create_app(
 
     @app.post("/api/images/{iid}:predict")
     def predict_one(iid: int):
-        """1 枚を同期で再推論する（ユーザー修正は破棄される）。"""
-        image_or_404(iid)
+        """1 枚を同期で再推論する（ユーザー修正は破棄される）。承認済みの画像は 409。"""
+        if image_or_404(iid)["status"] == "approved":
+            raise HTTPException(409, "image is approved; unapprove it first")
         n = rt.predict_image(iid)
         return {"ok": True, "n_instances": n}
 

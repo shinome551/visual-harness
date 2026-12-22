@@ -26,6 +26,10 @@ def image_key(image_id: int) -> str:
     return f"img:{image_id}"
 
 
+class ImageLocked(RuntimeError):
+    """承認済みの画像は推論で上書きしない。承認を取り消すと再推論できる。"""
+
+
 @dataclass
 class _Cached:
     yaml: str
@@ -95,6 +99,8 @@ class Runtime:
     # --- predict ---
     def predict_image(self, image_id: int) -> int:
         row = self.store.get_image(image_id)
+        if row["status"] == "approved":
+            raise ImageLocked(f"image {image_id} is approved")
         pid = row["project_id"]
         pipe = self.pipeline(pid)
         img = self.image(image_id)
@@ -116,7 +122,8 @@ class Runtime:
 
     def select_for_predict(self, pid: int, image_ids: list[int] | None, force: bool) -> list[int]:
         if image_ids:
-            return image_ids
+            # 明示指定でも承認済みは除く（アップロード後の自動推論で既存の承認済み画像を上書きしない）
+            return [i for i in image_ids if (r := self.store.get_image(i)) is not None and r["status"] != "approved"]
         status = ["pending", "predicted"] if force else ["pending"]
         return [r["id"] for r in self.store.list_images(pid, status=status, limit=10**9)]
 
@@ -144,7 +151,7 @@ class Runtime:
                 self._jobs.task_done()
 
     def run_predict_job(self, jid: int, ids: list[int], on_progress=None) -> None:
-        """GPU は 1 枚ずつ逐次に使う。1 枚の失敗はジョブ全体を止めない。"""
+        """GPU は 1 枚ずつ逐次に使う。1 枚の失敗はジョブ全体を止めない。承認済みの画像は飛ばす。"""
         self.store.update_job(jid, status="running")
         done = failed = 0
         last_err = None
@@ -155,6 +162,8 @@ class Runtime:
             try:
                 self.predict_image(iid)
                 done += 1
+            except ImageLocked:
+                done += 1  # ジョブ投入後に承認された画像は飛ばす
             except Exception as e:
                 failed += 1
                 last_err = f"image {iid}: {e!r}"

@@ -602,6 +602,10 @@ function renderStatus() {
   const st = $("#img-status");
   st.textContent = S.image.status;
   st.className = `badge ${S.image.status}`;
+  // 承認済みの画像は推論をロックする
+  const approved = S.image.status === "approved";
+  $("#btn-repredict").hidden = approved;
+  $("#btn-unapprove").hidden = !approved;
 }
 
 function renderPanel() {
@@ -729,6 +733,14 @@ $("#btn-repredict").addEventListener("click", () => {
     await loadInstances();
     S.image.status = "predicted";
   });
+});
+
+$("#btn-unapprove").addEventListener("click", async () => {
+  try {
+    await api("POST", `/api/images/${S.image.id}:unapprove`);
+    S.image.status = "in_review";
+    renderStatus();
+  } catch (e) { toast(e.message); }
 });
 
 // ---- L2 再問合せ ----
