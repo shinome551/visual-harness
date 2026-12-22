@@ -10,6 +10,18 @@ from ..types import Instance
 
 
 def clean_mask(mask: np.ndarray, s: PostprocessSettings) -> np.ndarray:
+    """小成分除去と穴埋め。高解像度画像でも速いよう、マスクの外接矩形内だけ処理する。"""
+    rows = np.flatnonzero(mask.any(axis=1))
+    if len(rows) == 0:
+        return mask.copy()
+    cols = np.flatnonzero(mask.any(axis=0))
+    y1, y2, x1, x2 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    out = np.zeros_like(mask, dtype=bool)
+    out[y1:y2, x1:x2] = _clean(mask[y1:y2, x1:x2], s)
+    return out
+
+
+def _clean(mask: np.ndarray, s: PostprocessSettings) -> np.ndarray:
     m = mask.astype(np.uint8)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
     if n > 2:
@@ -21,6 +33,7 @@ def clean_mask(mask: np.ndarray, s: PostprocessSettings) -> np.ndarray:
     if s.max_hole_px > 0:
         inv = (1 - m).astype(np.uint8)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=4)
+        # 切り出し領域の端に接する背景成分は穴ではない（外側とつながっている）
         H, W = m.shape
         x, y, w, h, a = (stats[:, k] for k in range(5))
         touches = (x == 0) | (y == 0) | (x + w == W) | (y + h == H)

@@ -214,6 +214,12 @@ class Store:
             out.append((d["id"], inst))
         return out
 
+    def load_instance(self, inst_id: int) -> Instance:
+        d = self.get_instance(inst_id)
+        if d is None:
+            raise KeyError(inst_id)
+        return Instance(d["label"], d["bbox"], decode_rle(d["mask_rle"]), d["score"], d["source"], d["attrs"], d["sam_prompt"])
+
     @staticmethod
     def _inst_values(inst: Instance) -> tuple:
         return (

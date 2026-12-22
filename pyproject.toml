@@ -15,10 +15,16 @@ dependencies = [
   "transformers>=4.56",
   "opencv-python-headless>=4.9",
   "typer>=0.12",
+  "fastapi>=0.168.4",
+  "uvicorn>=0.30",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "respx>=0.21"]
+dev = [
+    "playwright>=1.66.1",
+    "pytest>=8",
+    "respx>=0.21",
+]
 
 [project.scripts]
 vh = "vharness.cli:app"

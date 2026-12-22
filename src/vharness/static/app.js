@@ -1,0 +1,568 @@
+// visual-harness UI（ビルド工程なし）。座標は API では元画像ピクセル、キャンバス内部では表示画像ピクセル。
+"use strict";
+
+const DISPLAY_MAX = 2048;
+const $ = (s) => document.querySelector(s);
+
+async function api(method, url, body) {
+  const r = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    throw new Error(`${r.status} ${msg}`);
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+function toast(msg, ok = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = ok ? "ok" : "";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.textContent = ""), 4000);
+}
+
+function color(i) {
+  const h = (i * 0.618034) % 1;
+  const f = (n) => {
+    const k = (n + h * 6) % 6;
+    return Math.round(255 * (1 - 0.75 * Math.max(0, Math.min(k, 4 - k, 1))));
+  };
+  return [f(5), f(3), f(1)];
+}
+
+// ---------------- routing ----------------
+const S = { project: null, image: null, insts: [], sel: [], mode: "edit", brush: 12, statusFilter: "" };
+
+function show(id) {
+  for (const v of document.querySelectorAll(".view")) v.hidden = v.id !== id;
+}
+
+async function route() {
+  const h = location.hash.slice(1) || "/";
+  let m;
+  try {
+    if ((m = h.match(/^\/p\/(\d+)$/))) await openProject(+m[1]);
+    else if ((m = h.match(/^\/i\/(\d+)$/))) await openImage(+m[1]);
+    else await openProjects();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+window.addEventListener("hashchange", route);
+
+// ---------------- projects ----------------
+async function openProjects() {
+  show("view-projects");
+  $("#crumbs").textContent = "";
+  const ps = await api("GET", "/api/projects");
+  $("#project-list").innerHTML = "";
+  for (const p of ps) {
+    const li = document.createElement("li");
+    const c = p.counts;
+    li.innerHTML = `<a href="#/p/${p.id}"></a> <small>未推論 ${c.pending} / 推論済 ${c.predicted} / レビュー中 ${c.in_review} / 承認 ${c.approved}</small>`;
+    li.querySelector("a").textContent = p.name;
+    $("#project-list").append(li);
+  }
+}
+
+$("#project-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const p = await api("POST", "/api/projects", { name: e.target.name.value });
+    location.hash = `#/p/${p.id}`;
+  } catch (err) { toast(err.message); }
+});
+
+// ---------------- images ----------------
+async function loadProject(pid) {
+  if (!S.project || S.project.id !== pid) S.project = await api("GET", `/api/projects/${pid}`);
+  return S.project;
+}
+
+function crumbs() {
+  const p = S.project;
+  $("#crumbs").innerHTML = p ? `/ <a href="#/p/${p.id}"></a>` : "";
+  if (p) $("#crumbs a").textContent = p.name;
+}
+
+async function openProject(pid) {
+  S.project = null;
+  await loadProject(pid);
+  show("view-images");
+  crumbs();
+  $("#status-filter").value = S.statusFilter;
+  $("#btn-export").href = `/api/projects/${pid}/export/coco`;
+  await refreshImages();
+  pollJobs();
+}
+
+async function refreshImages() {
+  const pid = S.project.id;
+  const q = S.statusFilter ? `?status=${S.statusFilter}` : "";
+  const [imgs, p] = await Promise.all([api("GET", `/api/projects/${pid}/images${q}`), api("GET", `/api/projects/${pid}`)]);
+  S.project = p;
+  $("#counts").textContent = Object.entries(p.counts).map(([k, v]) => `${k} ${v}`).join(" / ");
+  const grid = $("#image-grid");
+  grid.innerHTML = "";
+  for (const im of imgs) {
+    const d = document.createElement("div");
+    d.className = "thumb";
+    d.dataset.id = im.id;
+    d.innerHTML = `<img loading="lazy" src="/api/images/${im.id}/file?max=320"><div class="meta"><span class="badge ${im.status}">${im.status}</span><span>${im.n_instances} 個体</span></div>`;
+    d.title = im.path;
+    d.onclick = () => (location.hash = `#/i/${im.id}`);
+    grid.append(d);
+  }
+}
+
+$("#status-filter").addEventListener("change", (e) => { S.statusFilter = e.target.value; refreshImages(); });
+
+$("#import-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api("POST", `/api/projects/${S.project.id}/images:import`, { directory: e.target.directory.value });
+    toast(`追加 ${r.added} / 既存 ${r.skipped} / エラー ${r.errors.length}`, true);
+    refreshImages();
+  } catch (err) { toast(err.message); }
+});
+
+$("#btn-batch").addEventListener("click", async () => {
+  try {
+    await api("POST", `/api/projects/${S.project.id}/predict`, {});
+    pollJobs();
+  } catch (err) { toast(err.message); }
+});
+
+$("#btn-review").addEventListener("click", async () => {
+  const imgs = await api("GET", `/api/projects/${S.project.id}/images?status=in_review&status=predicted&limit=1`);
+  if (imgs.length) location.hash = `#/i/${imgs[0].id}`;
+  else toast("レビュー待ちの画像はありません");
+});
+
+async function pollJobs() {
+  if (!S.project || $("#view-images").hidden) return;
+  const jobs = await api("GET", `/api/projects/${S.project.id}/jobs`);
+  const j = jobs[0];
+  const active = j && (j.status === "queued" || j.status === "running");
+  $("#job").textContent = j ? `ジョブ #${j.id} ${j.status}: ${j.done + j.failed}/${j.total}${j.failed ? `（失敗 ${j.failed}）` : ""}` : "";
+  if (active) {
+    clearTimeout(pollJobs.t);
+    pollJobs.t = setTimeout(async () => { await refreshImages(); pollJobs(); }, 2000);
+  }
+}
+
+// ---------------- editor ----------------
+const cv = $("#canvas");
+const ctx = cv.getContext("2d");
+const V = { zoom: 1, ox: 0, oy: 0, img: null, scale: 1 }; // scale: 元画像→表示画像
+
+async function openImage(iid) {
+  show("view-editor");
+  const im = await api("GET", `/api/images/${iid}`);
+  await loadProject(im.project_id);
+  S.image = im;
+  S.sel = [];
+  setMode("edit");
+  crumbs();
+  $("#crumbs").append(` / ${im.path.split("/").pop()}`);
+  const sel = $("#new-label");
+  sel.innerHTML = S.project.classes.map((c) => `<option>${c}</option>`).join("");
+  V.scale = Math.min(1, DISPLAY_MAX / Math.max(im.width, im.height));
+  V.img = await new Promise((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = rej;
+    i.src = `/api/images/${iid}/file?max=${DISPLAY_MAX}`;
+  });
+  await loadInstances();
+  fit();
+  renderStatus();
+}
+
+async function loadInstances() {
+  const insts = await api("GET", `/api/images/${S.image.id}/instances?max=${DISPLAY_MAX}`);
+  S.insts = insts.map(prepInst);
+  S.sel = S.sel.filter((id) => S.insts.some((i) => i.id === id));
+  renderPanel();
+  draw();
+}
+
+function prepInst(inst) {
+  const m = rleDecode(inst.mask_rle);
+  inst._mask = m;
+  inst._layer = null;
+  return inst;
+}
+
+function layer(inst, idx, selected) {
+  const key = `${idx}:${selected}`;
+  if (inst._layer && inst._layerKey === key) return inst._layer;
+  const { w, h, data } = inst._mask;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  const id = g.createImageData(w, h);
+  const [r, gg, b] = color(idx);
+  const a = selected ? 150 : 95;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i]) { const o = i * 4; id.data[o] = r; id.data[o + 1] = gg; id.data[o + 2] = b; id.data[o + 3] = a; }
+  }
+  g.putImageData(id, 0, 0);
+  inst._layer = c;
+  inst._layerKey = key;
+  return c;
+}
+
+function resize() {
+  const r = cv.getBoundingClientRect();
+  cv.width = Math.round(r.width * devicePixelRatio);
+  cv.height = Math.round(r.height * devicePixelRatio);
+}
+
+function fit() {
+  resize();
+  if (!V.img) return;
+  V.zoom = Math.min(cv.width / V.img.width, cv.height / V.img.height);
+  V.ox = (cv.width - V.img.width * V.zoom) / 2;
+  V.oy = (cv.height - V.img.height * V.zoom) / 2;
+  draw();
+}
+window.addEventListener("resize", () => { if (!$("#view-editor").hidden) fit(); });
+
+// 画面座標 ↔ 表示画像座標 ↔ 元画像座標
+function toDisp(ev) {
+  const r = cv.getBoundingClientRect();
+  const x = (ev.clientX - r.left) * devicePixelRatio, y = (ev.clientY - r.top) * devicePixelRatio;
+  return [(x - V.ox) / V.zoom, (y - V.oy) / V.zoom];
+}
+const toOrig = ([x, y]) => [x / V.scale, y / V.scale];
+const fromOrig = ([x, y]) => [x * V.scale, y * V.scale];
+
+function selected() { return S.insts.find((i) => i.id === S.sel[0]); }
+
+function draw() {
+  if (!V.img) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(V.zoom, 0, 0, V.zoom, V.ox, V.oy);
+  ctx.imageSmoothingEnabled = V.zoom < 1;
+  ctx.drawImage(V.img, 0, 0);
+  S.insts.forEach((inst, idx) => {
+    const isSel = S.sel.includes(inst.id);
+    ctx.drawImage(layer(inst, idx, isSel), 0, 0, V.img.width, V.img.height);
+  });
+  const lw = 2 / V.zoom;
+  S.insts.forEach((inst, idx) => {
+    const isSel = S.sel.includes(inst.id);
+    const [x1, y1] = fromOrig(inst.bbox.slice(0, 2)), [x2, y2] = fromOrig(inst.bbox.slice(2));
+    ctx.strokeStyle = `rgb(${color(idx).join(",")})`;
+    ctx.lineWidth = isSel ? lw * 2 : lw;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    ctx.font = `${14 / V.zoom}px sans-serif`;
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillText(`#${idx + 1} ${inst.label}`, x1 + 3 / V.zoom, y1 + 15 / V.zoom);
+  });
+  const s = selected();
+  if (s && S.sel.length === 1) {
+    const p = s.sam_prompt || {};
+    if (p.box) {
+      const [x1, y1] = fromOrig(p.box.slice(0, 2)), [x2, y2] = fromOrig(p.box.slice(2));
+      ctx.setLineDash([6 / V.zoom, 4 / V.zoom]);
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = lw;
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      ctx.setLineDash([]);
+    }
+    (p.points || []).forEach((pt, i) => {
+      const [x, y] = fromOrig(pt);
+      ctx.beginPath();
+      ctx.arc(x, y, 6 / V.zoom, 0, Math.PI * 2);
+      ctx.fillStyle = p.labels[i] ? "#3fb950" : "#f85149";
+      ctx.fill();
+      ctx.strokeStyle = "#000";
+      ctx.stroke();
+    });
+  }
+  if (drag && drag.kind === "box" && drag.moved) {
+    ctx.strokeStyle = S.mode === "new" || !s ? "#ffd33d" : "#fff";
+    ctx.lineWidth = lw;
+    ctx.strokeRect(drag.x0, drag.y0, drag.x - drag.x0, drag.y - drag.y0);
+  }
+  if (drag && drag.kind === "brush") {
+    ctx.strokeStyle = "rgba(255,80,80,.7)";
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.lineWidth = S.brush * 2;
+    ctx.beginPath();
+    drag.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  }
+  if (S.mode === "brush" && hover) {
+    ctx.beginPath();
+    ctx.arc(hover[0], hover[1], S.brush, 0, Math.PI * 2);
+    ctx.strokeStyle = "#f85149";
+    ctx.lineWidth = lw;
+    ctx.stroke();
+  }
+}
+
+function instAt([x, y]) {
+  for (let k = S.insts.length - 1; k >= 0; k--) {
+    const m = S.insts[k]._mask;
+    const xi = Math.floor(x * m.w / V.img.width), yi = Math.floor(y * m.h / V.img.height);
+    if (xi >= 0 && yi >= 0 && xi < m.w && yi < m.h && m.data[yi * m.w + xi]) return S.insts[k];
+  }
+  return null;
+}
+
+function setMode(m) {
+  S.mode = m;
+  $("#mode").textContent = { edit: "編集", new: "新規: クリックかドラッグ", brush: `ブラシ消去 r=${S.brush}` }[m];
+  draw();
+}
+
+function renderStatus() {
+  const st = $("#img-status");
+  st.textContent = S.image.status;
+  st.className = `badge ${S.image.status}`;
+}
+
+function renderPanel() {
+  const ol = $("#inst-list");
+  ol.innerHTML = "";
+  S.insts.forEach((inst, idx) => {
+    const li = document.createElement("li");
+    li.dataset.id = inst.id;
+    if (S.sel.includes(inst.id)) li.className = "sel";
+    const opts = S.project.classes.map((c) => `<option ${c === inst.label ? "selected" : ""}>${c}</option>`).join("");
+    const attrs = ["occluded", "truncated", "iscrowd"]
+      .filter((a) => S.project.attributes.includes(a))
+      .map((a) => `<label><input type="checkbox" data-attr="${a}" ${inst.attrs[a] ? "checked" : ""}>${a}</label>`).join("");
+    li.innerHTML = `<div class="head"><span class="sw" style="background:rgb(${color(idx).join(",")})"></span>#${idx + 1}
+      <select class="label">${opts}</select><span class="score">${inst.source} ${inst.score.toFixed(2)}</span></div>
+      <div class="attrs">${attrs}</div>
+      <div class="row"><button class="split">分割</button><button class="del">削除</button></div>`;
+    li.addEventListener("click", (e) => {
+      if (e.target.closest("select,input,button")) return;
+      selectInst(inst.id, e.ctrlKey || e.metaKey);
+    });
+    li.querySelector(".label").addEventListener("change", (e) => patchInst(inst, { label: e.target.value }));
+    li.querySelectorAll("[data-attr]").forEach((cb) =>
+      cb.addEventListener("change", (e) => patchInst(inst, { attrs: { [cb.dataset.attr]: e.target.checked } })));
+    li.querySelector(".del").addEventListener("click", () => deleteInst(inst.id));
+    li.querySelector(".split").addEventListener("click", () => splitInst(inst.id));
+    ol.append(li);
+  });
+}
+
+function selectInst(id, multi = false) {
+  if (id == null) S.sel = [];
+  else if (multi) S.sel = S.sel.includes(id) ? S.sel.filter((x) => x !== id) : [...S.sel, id];
+  else S.sel = [id];
+  renderPanel();
+  draw();
+}
+
+function replaceInst(updated) {
+  const i = S.insts.findIndex((x) => x.id === updated.id);
+  const p = prepInst(updated);
+  if (i >= 0) S.insts[i] = p; else S.insts.push(p);
+}
+
+let busy = false;
+async function run(fn) {
+  if (busy) return;
+  busy = true;
+  cv.style.cursor = "progress";
+  try {
+    await fn();
+    S.image.status = S.image.status === "approved" ? "approved" : "in_review";
+    renderStatus();
+  } catch (e) { toast(e.message); }
+  finally { busy = false; cv.style.cursor = ""; renderPanel(); draw(); }
+}
+
+const base = () => `/api/images/${S.image.id}/instances`;
+
+function refine(inst, change) {
+  const p = inst.sam_prompt || {};
+  const body = { box: p.box || null, points: p.points || [], labels: p.labels || [], ...change };
+  return run(async () => replaceInst(await api("POST", `${base()}/${inst.id}:refine?max=${DISPLAY_MAX}`, body)));
+}
+
+function createInst(body) {
+  return run(async () => {
+    const inst = await api("POST", `${base()}?max=${DISPLAY_MAX}`, { label: $("#new-label").value, ...body });
+    replaceInst(inst);
+    S.sel = [inst.id];
+    setMode("edit");
+  });
+}
+
+function patchInst(inst, body) {
+  return run(async () => Object.assign(inst, await api("PATCH", `${base()}/${inst.id}`, body), { _layer: null }));
+}
+
+function deleteInst(id) {
+  return run(async () => {
+    await api("DELETE", `${base()}/${id}`);
+    S.insts = S.insts.filter((x) => x.id !== id);
+    S.sel = S.sel.filter((x) => x !== id);
+  });
+}
+
+function splitInst(id) {
+  return run(async () => {
+    const parts = await api("POST", `${base()}/${id}:split?max=${DISPLAY_MAX}`);
+    parts.forEach(replaceInst);
+    S.sel = parts.map((p) => p.id);
+  });
+}
+
+function mergeSel() {
+  if (S.sel.length < 2) return toast("Ctrl+クリックで 2 つ以上選択してください");
+  const ids = [...S.sel];
+  return run(async () => {
+    const m = await api("POST", `${base()}:merge?max=${DISPLAY_MAX}`, { ids });
+    S.insts = S.insts.filter((x) => !ids.slice(1).includes(x.id));
+    replaceInst(m);
+    S.sel = [m.id];
+  });
+}
+
+async function approve() {
+  try {
+    const r = await api("POST", `/api/images/${S.image.id}:approve`);
+    toast("承認しました", true);
+    if (r.next_id) location.hash = `#/i/${r.next_id}`;
+    else location.hash = `#/p/${S.project.id}`;
+  } catch (e) { toast(e.message); }
+}
+
+$("#btn-approve").addEventListener("click", approve);
+$("#btn-skip").addEventListener("click", async () => {
+  const r = await api("POST", `/api/images/${S.image.id}:skip`);
+  location.hash = r.next_id ? `#/i/${r.next_id}` : `#/p/${S.project.id}`;
+});
+$("#btn-repredict").addEventListener("click", () => {
+  if (!confirm("この画像を再推論します。ユーザー修正は破棄されます。")) return;
+  run(async () => {
+    await api("POST", `/api/images/${S.image.id}:predict`);
+    S.sel = [];
+    await loadInstances();
+    S.image.status = "predicted";
+  });
+});
+
+// ---- mouse ----
+let drag = null, hover = null, space = false;
+
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+
+cv.addEventListener("mousedown", (e) => {
+  const [x, y] = toDisp(e);
+  if (e.button === 1 || (e.button === 0 && space)) {
+    drag = { kind: "pan", sx: e.clientX, sy: e.clientY, ox: V.ox, oy: V.oy };
+    return;
+  }
+  if (e.button === 2) {
+    const s = selected();
+    if (s && S.sel.length === 1 && S.mode === "edit") {
+      const [ox, oy] = toOrig([x, y]);
+      refine(s, { points: [...(s.sam_prompt.points || []), [ox, oy]], labels: [...(s.sam_prompt.labels || []), 0] });
+    }
+    return;
+  }
+  if (e.button !== 0) return;
+  if (S.mode === "brush") {
+    if (!selected()) return toast("消去するインスタンスを選択してください");
+    drag = { kind: "brush", pts: [[x, y]] };
+  } else {
+    drag = { kind: "box", x0: x, y0: y, x, y, moved: false, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
+  }
+});
+
+window.addEventListener("mousemove", (e) => {
+  if ($("#view-editor").hidden) return;
+  hover = toDisp(e);
+  if (!drag) { if (S.mode === "brush") draw(); return; }
+  if (drag.kind === "pan") {
+    V.ox = drag.ox + (e.clientX - drag.sx) * devicePixelRatio;
+    V.oy = drag.oy + (e.clientY - drag.sy) * devicePixelRatio;
+  } else if (drag.kind === "brush") {
+    drag.pts.push(hover);
+  } else {
+    [drag.x, drag.y] = hover;
+    if (Math.hypot(drag.x - drag.x0, drag.y - drag.y0) * V.zoom > 6) drag.moved = true;
+  }
+  draw();
+});
+
+window.addEventListener("mouseup", (e) => {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (d.kind === "pan") return;
+  if (d.kind === "brush") {
+    const s = selected();
+    const pts = d.pts.map(toOrig);
+    run(async () => replaceInst(await api("POST", `${base()}/${s.id}:erase?max=${DISPLAY_MAX}`, { strokes: [{ points: pts, radius: S.brush / V.scale }] })));
+    return;
+  }
+  const s = selected();
+  if (d.moved) {
+    const [a, b] = [toOrig([d.x0, d.y0]), toOrig([d.x, d.y])];
+    const box = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+    if (S.mode === "new" || !s || S.sel.length !== 1) createInst({ box });
+    else refine(s, { box });
+    return;
+  }
+  const pt = toOrig([d.x0, d.y0]);
+  if (S.mode === "new") return createInst({ points: [pt], labels: [1] });
+  if (d.shift || d.ctrl || !s) {
+    const hit = instAt([d.x0, d.y0]);
+    if (hit || !d.ctrl) selectInst(hit ? hit.id : null, d.ctrl);
+    return;
+  }
+  if (S.sel.length === 1) refine(s, { points: [...(s.sam_prompt.points || []), pt], labels: [...(s.sam_prompt.labels || []), 1] });
+});
+
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * devicePixelRatio, my = (e.clientY - r.top) * devicePixelRatio;
+  const f = Math.exp(-e.deltaY * 0.0015);
+  V.ox = mx - (mx - V.ox) * f;
+  V.oy = my - (my - V.oy) * f;
+  V.zoom *= f;
+  draw();
+}, { passive: false });
+
+// ---- keyboard ----
+window.addEventListener("keydown", (e) => {
+  if ($("#view-editor").hidden || e.target.closest("input,select,textarea")) return;
+  const k = e.key;
+  if (k === " ") { space = true; e.preventDefault(); }
+  else if (k === "Escape") { setMode("edit"); selectInst(null); }
+  else if (k === "n" || k === "N") setMode(S.mode === "new" ? "edit" : "new");
+  else if (k === "b" || k === "B") setMode(S.mode === "brush" ? "edit" : "brush");
+  else if (k === "[") { S.brush = Math.max(2, Math.round(S.brush / 1.25)); setMode(S.mode); }
+  else if (k === "]") { S.brush = Math.round(S.brush * 1.25) + 1; setMode(S.mode); }
+  else if (k === "Delete" || k === "Backspace") { if (S.sel.length) S.sel.slice().forEach(deleteInst); }
+  else if (k === "m" || k === "M") mergeSel();
+  else if (k === "a" || k === "A") approve();
+  else if (k === "f" || k === "F") fit();
+  else if (k === "Tab") {
+    e.preventDefault();
+    if (!S.insts.length) return;
+    const i = S.insts.findIndex((x) => x.id === S.sel[0]);
+    selectInst(S.insts[(i + (e.shiftKey ? -1 : 1) + S.insts.length) % S.insts.length].id);
+  }
+});
+window.addEventListener("keyup", (e) => { if (e.key === " ") space = false; });
+
+route();

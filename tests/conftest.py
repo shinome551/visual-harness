@@ -54,11 +54,13 @@ def make_scene(path: Path, seed: int = 0) -> Scene:
     return Scene(path, (W, H), gt, boxes)
 
 
-def gemma_answer(scene: Scene, shrink_bottom: float = 0.0) -> str:
+def gemma_answer(scene: Scene, shrink_bottom: float = 0.0, omit: tuple[str, ...] = ()) -> str:
     """gemma4 形式（box_2d=[ymin,xmin,ymax,xmax] 0-1000）の応答。shrink_bottom で VLM の狭い bbox を再現。"""
     W, H = scene.size
     items = []
     for name, label in (("A", "horse"), ("B", "horse"), ("P", "person")):
+        if name in omit:
+            continue
         x1, y1, x2, y2 = scene.boxes[name]
         if label == "horse":
             y2 -= (y2 - y1) * shrink_bottom
@@ -106,3 +108,30 @@ def artifacts(request) -> Path:
     p = ARTIFACTS / request.node.name
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+@pytest.fixture
+def app_env(tmp_path, sam):
+    """合成画像 2 枚を登録したプロジェクトと API。VLM は馬 B を見落とす。"""
+    from fastapi.testclient import TestClient
+
+    from vharness.api import create_app
+    from vharness.config import ProjectConfig
+    from vharness.service import Runtime
+    from vharness.store import Store
+
+    imgs = tmp_path / "imgs"
+    imgs.mkdir()
+    s1 = make_scene(imgs / "a.jpg", seed=1)
+    s2 = make_scene(imgs / "b.jpg", seed=2)
+    store = Store(tmp_path / "vh.db")
+    pid = store.create_project("t", ProjectConfig())
+    store.import_dir(pid, imgs)
+    vlm = FakeVLM([gemma_answer(s1, omit=("B",))])
+    rt = Runtime(store, sam=sam, vlm_transport=vlm.transport)
+    app = create_app(store, rt, cache_dir=tmp_path / "cache")
+    ids = {r["path"]: r["id"] for r in store.list_images(pid)}
+    return {
+        "client": TestClient(app), "app": app, "store": store, "rt": rt, "pid": pid,
+        "scenes": {ids[str(s1.path)]: s1, ids[str(s2.path)]: s2},
+    }

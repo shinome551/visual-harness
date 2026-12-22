@@ -149,6 +149,19 @@ def export(
 
 
 @app.command()
+def serve(host: str = "127.0.0.1", port: int = 8765, db: Path | None = DB_OPT):
+    """API と UI を起動する。"""
+    import logging
+
+    import uvicorn
+
+    from .api import create_app
+
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(create_app(_db(db)), host=host, port=port)
+
+
+@app.command()
 def profiles(file: Path | None = typer.Option(None, exists=True)):
     """利用可能な Model Profile を表示する。"""
     from .vlm.profiles import load_profiles

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>visual-harness</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <a href="#/" class="brand">visual-harness</a>
+  <span id="crumbs"></span>
+  <span class="spacer"></span>
+  <span id="toast" role="status"></span>
+</header>
+
+<main id="view-projects" class="view" hidden>
+  <section class="card">
+    <h2>プロジェクト</h2>
+    <ul id="project-list" class="plain"></ul>
+    <form id="project-form" class="row">
+      <input name="name" placeholder="新しいプロジェクト名" required>
+      <button>作成</button>
+    </form>
+  </section>
+</main>
+
+<main id="view-images" class="view" hidden>
+  <section class="toolbar">
+    <label>状態 <select id="status-filter">
+      <option value="">すべて</option>
+      <option>pending</option><option>predicted</option><option>in_review</option>
+      <option>approved</option><option>skipped</option>
+    </select></label>
+    <span id="counts"></span>
+    <span class="spacer"></span>
+    <form id="import-form" class="row">
+      <input name="directory" placeholder="画像ディレクトリの絶対パス" size="40" required>
+      <button>インポート</button>
+    </form>
+    <button id="btn-batch">未推論を一括推論</button>
+    <button id="btn-review">レビュー開始</button>
+    <a id="btn-export" class="button" download="coco.json">COCO 出力</a>
+  </section>
+  <div id="job"></div>
+  <div id="image-grid"></div>
+</main>
+
+<main id="view-editor" class="view" hidden>
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="help">
+      <b>クリック</b> 正点 / <b>右クリック</b> 負点 / <b>ドラッグ</b> bbox / <b>Shift+クリック</b> 選択 / <b>Ctrl+クリック</b> 複数選択<br>
+      <b>N</b> 新規 / <b>B</b> ブラシ消去（<b>[ ]</b> 太さ） / <b>Del</b> 削除 / <b>M</b> 結合 / <b>A</b> 承認して次へ / <b>Esc</b> 解除 / ホイール 拡大 / 中ボタン・Space+ドラッグ 移動 / <b>F</b> 全体表示
+    </div>
+  </div>
+  <aside id="panel">
+    <div class="row">
+      <span id="img-status" class="badge"></span>
+      <span id="mode" class="badge mode"></span>
+      <span class="spacer"></span>
+    </div>
+    <div class="row">
+      <label>新規ラベル <select id="new-label"></select></label>
+    </div>
+    <ol id="inst-list"></ol>
+    <div class="row wrap">
+      <button id="btn-approve" class="primary" title="A">承認して次へ</button>
+      <button id="btn-skip">スキップ</button>
+      <button id="btn-repredict" title="ユーザー修正は破棄されます">再推論</button>
+    </div>
+  </aside>
+</main>
+
+<script src="/static/rle.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
