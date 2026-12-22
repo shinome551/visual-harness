@@ -101,17 +101,17 @@ def touching_sides(mask: np.ndarray, box: list[float], size: tuple[int, int], ra
     x2, y2 = min(W, x2), min(H, y2)
     if x2 - x1 < 2 or y2 - y1 < 2:
         return []
-    sides = []
+    # SAM は box の辺の数 px 手前で止まるので、辺から一定幅の帯で最も被覆率の高い行/列を見る
+    bw = max(2, int(0.03 * (x2 - x1)))
+    bh = max(2, int(0.03 * (y2 - y1)))
+    sub = mask[y1:y2, x1:x2]
     checks = {
-        "left": (x1 > 0, mask[y1:y2, x1]),
-        "right": (x2 < W, mask[y1:y2, x2 - 1]),
-        "top": (y1 > 0, mask[y1, x1:x2]),
-        "bottom": (y2 < H, mask[y2 - 1, x1:x2]),
+        "left": (x1 > 0, sub[:, :bw].mean(axis=0)),
+        "right": (x2 < W, sub[:, -bw:].mean(axis=0)),
+        "top": (y1 > 0, sub[:bh, :].mean(axis=1)),
+        "bottom": (y2 < H, sub[-bh:, :].mean(axis=1)),
     }
-    for name, (inside, line) in checks.items():
-        if inside and line.mean() > ratio:
-            sides.append(name)
-    return sides
+    return [name for name, (inside, cov) in checks.items() if inside and cov.max() > ratio]
 
 
 def expand_box(box: list[float], sides: list[str], size: tuple[int, int], ratio: float) -> list[float]:
@@ -127,3 +127,13 @@ def expand_box(box: list[float], sides: list[str], size: tuple[int, int], ratio:
     if "bottom" in sides:
         y2 = min(float(H), y2 + dy)
     return [x1, y1, x2, y2]
+
+
+def outside_ratio(mask: np.ndarray, box: list[float]) -> float:
+    """マスク面積のうち box の外にある割合。"""
+    total = mask.sum()
+    if total == 0:
+        return 0.0
+    x1, y1, x2, y2 = (int(round(v)) for v in box)
+    inside = mask[max(0, y1) : max(0, y2), max(0, x1) : max(0, x2)].sum()
+    return float(1 - inside / total)

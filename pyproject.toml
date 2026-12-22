@@ -41,3 +41,4 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore:__array__ implementation:DeprecationWarning"]

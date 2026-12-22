@@ -77,6 +77,77 @@ def predict(
         )
 
 
+def _db(db: Path | None) -> "Store":
+    import os
+
+    from .store import Store
+
+    return Store(db or Path(os.environ.get("VH_DB", "data/vh.db")))
+
+
+DB_OPT = typer.Option(None, "--db", help="SQLite パス（既定 $VH_DB または data/vh.db）")
+
+
+def _project(store, ref: str) -> int:
+    p = store.find_project(ref)
+    if p is None:
+        raise typer.BadParameter(f"project not found: {ref}")
+    return p["id"]
+
+
+@app.command("create")
+def create_project(name: str, config: Path | None = typer.Option(None, "--config", "-c", exists=True), db: Path | None = DB_OPT):
+    """プロジェクトを作成する。"""
+    store = _db(db)
+    pid = store.create_project(name, ProjectConfig.load(config))
+    typer.echo(f"project {pid}: {name}")
+
+
+@app.command("import")
+def import_images(project: str, directory: Path = typer.Argument(..., exists=True, file_okay=False), db: Path | None = DB_OPT):
+    """ディレクトリ内の画像をプロジェクトに登録する（コピーしない）。"""
+    store = _db(db)
+    r = store.import_dir(_project(store, project), directory)
+    typer.echo(f"added {r['added']}, skipped {r['skipped']}, errors {len(r['errors'])}")
+    for e in r["errors"]:
+        typer.echo(f"  {e['path']}: {e['error']}", err=True)
+
+
+@app.command()
+def batch(project: str, force: bool = typer.Option(False, help="推論済み（未レビュー）も再推論する"), db: Path | None = DB_OPT):
+    """未推論の画像をまとめて推論する。"""
+    from .service import Runtime
+
+    store = _db(db)
+    pid = _project(store, project)
+    rt = Runtime(store)
+    ids = rt.select_for_predict(pid, None, force)
+    jid = store.create_job(pid, "predict", len(ids))
+    with typer.progressbar(length=len(ids), label="predict") as bar:
+        rt.run_predict_job(jid, ids, on_progress=lambda d, f, t: bar.update(1))
+    job = store.get_job(jid)
+    typer.echo(f"job {jid}: {job['status']} done={job['done']} failed={job['failed']}")
+    if job["error"]:
+        typer.echo(f"last error: {job['error']}", err=True)
+
+
+@app.command()
+def export(
+    project: str,
+    out: Path = typer.Option(Path("coco.json"), "--out", "-o"),
+    status: list[str] = typer.Option(["approved"], help="出力する画像のステータス"),
+    relative_to: Path | None = typer.Option(None, help="file_name をこのディレクトリからの相対パスにする"),
+    db: Path | None = DB_OPT,
+):
+    """COCO JSON を書き出す。"""
+    from .coco import export_coco
+
+    store = _db(db)
+    doc = export_coco(store, _project(store, project), tuple(status), relative_to)
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+    typer.echo(f"{len(doc['images'])} images, {len(doc['annotations'])} annotations -> {out}")
+
+
 @app.command()
 def profiles(file: Path | None = typer.Option(None, exists=True)):
     """利用可能な Model Profile を表示する。"""

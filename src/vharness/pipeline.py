@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .config import ProjectConfig
-from .seg.postprocess import expand_box, finalize, touching_sides
+from .seg.postprocess import expand_box, finalize, outside_ratio, touching_sides
 from .seg.sam import Sam2Segmenter, SamPrompt
 from .types import Detection, Instance
 from .vlm.client import DetectResult, VLMClient
@@ -57,11 +57,18 @@ class Pipeline:
             return mask, score, prompt
         for _ in range(s.box_expand_iters):
             sides = touching_sides(mask, prompt.box, img.size, s.edge_touch_ratio)
-            if not sides:
+            # 正しい bbox でも物体の端は辺に接する。1 辺ずつ広げて試し、マスクが元の box の外へ伸びた辺だけ採用する
+            grow = []
+            for side in sides:
+                probe = SamPrompt(expand_box(prompt.box, [side], img.size, s.box_expand_ratio), prompt.points, prompt.labels)
+                m2, sc2 = self.sam.segment(key, img, [probe])[0]
+                if sc2 >= score - 0.01 and outside_ratio(m2, prompt.box) >= s.min_growth_ratio:
+                    grow.append(side)
+            if not grow:
                 break
-            wider = SamPrompt(expand_box(prompt.box, sides, img.size, s.box_expand_ratio), prompt.points, prompt.labels)
+            wider = SamPrompt(expand_box(prompt.box, grow, img.size, s.box_expand_ratio), prompt.points, prompt.labels)
             m2, sc2 = self.sam.segment(key, img, [wider])[0]
-            if sc2 < score - 0.1:  # 広げて品質が大きく落ちるなら元を採用
+            if sc2 < score - 0.05:
                 break
             mask, score, prompt = m2, sc2, wider
         return mask, score, prompt

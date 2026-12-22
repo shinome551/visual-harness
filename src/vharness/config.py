@@ -35,9 +35,10 @@ class SAMSettings(BaseModel):
     device: str = "auto"
     cache_size: int = 8
     # VLM の bbox は狭めに出がち。マスクが bbox の辺に接していたらその辺を広げて再推論する
-    box_expand_iters: int = 2
-    box_expand_ratio: float = 0.15
+    box_expand_iters: int = 3
+    box_expand_ratio: float = 0.2
     edge_touch_ratio: float = 0.04  # 辺の長さに対するマスク接触画素の割合
+    min_growth_ratio: float = 0.01  # 拡張後のマスクが元 box の外にこの割合以上伸びたら採用
 
 
 class PostprocessSettings(BaseModel):
